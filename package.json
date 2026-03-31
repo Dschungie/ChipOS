@@ -1,0 +1,22 @@
+{
+  "name": "chipos",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ChipOS is a model-agnostic company intelligence kernel with governed execution, structured memory, and app-skill orchestration.",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "demo": "tsx src/demo.ts",
+    "start": "tsx src/server.ts",
+    "test": "node --test --import tsx src/**/*.test.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "^24.5.2",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2"
+  }
+}
