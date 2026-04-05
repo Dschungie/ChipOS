@@ -1,8 +1,41 @@
-import type { ChipApp, ChipSkill } from "./contracts.js";
+import type { ChipApp, ChipSkill, SkillInstallation, SkillPackage } from "./contracts.js";
+
+const CATALOG_TIMESTAMP = "2026-04-01T00:00:00.000Z";
+
+interface SkillPackageCatalogEntry {
+  package: SkillPackage;
+  keywords: string[];
+}
+
+function makeSkillPackage(
+  packageId: string,
+  title: string,
+  summary: string,
+  source: SkillPackage["source"],
+  keywords: string[]
+): SkillPackageCatalogEntry {
+  return {
+    package: {
+      packageId,
+      source,
+      trustLevel: source === "official" ? "official" : "custom",
+      slug: packageId,
+      title,
+      summary,
+      supportedHumanLanguages: ["en", "de", "vi"],
+      supportedProgrammingLanguages: ["typescript", "python", "php", "go", "rust"],
+      requiresElevatedApproval: true,
+      createdAt: CATALOG_TIMESTAMP,
+      updatedAt: CATALOG_TIMESTAMP,
+    },
+    keywords,
+  };
+}
 
 export class Registry {
   private readonly apps: ChipApp[];
   private readonly skills: ChipSkill[];
+  private readonly officialSkillPackages: SkillPackageCatalogEntry[];
 
   constructor() {
     this.apps = [
@@ -192,6 +225,44 @@ export class Registry {
         summary: "Protection path for high-risk or approval-bound work.",
       },
     ];
+
+    this.officialSkillPackages = [
+      makeSkillPackage(
+        "official_customer_intake",
+        "Customer intake workflow",
+        "Structured intake workflow for leads, onboarding, and founder-facing request capture.",
+        "official",
+        ["intake", "onboarding", "lead", "signup", "customer intake"]
+      ),
+      makeSkillPackage(
+        "official_invoice_approval",
+        "Invoice approval workflow",
+        "Approval workflow for invoices, expenses, and finance review.",
+        "official",
+        ["invoice", "approval", "expense", "procurement", "finance"]
+      ),
+      makeSkillPackage(
+        "official_mail_support",
+        "Mail support workflow",
+        "Inbox and customer-support workflow for structured mail handling.",
+        "official",
+        ["email", "mail", "inbox", "support", "reply"]
+      ),
+      makeSkillPackage(
+        "official_browser_automation",
+        "Browser automation workflow",
+        "Bounded browser workflow for forms, websites, and navigation tasks.",
+        "official",
+        ["browser", "website", "site", "form", "scrape"]
+      ),
+      makeSkillPackage(
+        "official_contract_workflow",
+        "Contract workflow",
+        "Contract drafting and document workflow for agreements and approvals.",
+        "official",
+        ["contract", "agreement", "docx", "legal"]
+      ),
+    ];
   }
 
   listApps(): ChipApp[] {
@@ -200,6 +271,47 @@ export class Registry {
 
   listSkills(): ChipSkill[] {
     return [...this.skills];
+  }
+
+  listOfficialSkillPackages(): SkillPackage[] {
+    return this.officialSkillPackages.map((entry) => entry.package);
+  }
+
+  suggestSkillPackages(input: string): {
+    officialSkillPackages: SkillPackage[];
+    customSkillPackages: SkillPackage[];
+  } {
+    const normalized = input.toLowerCase();
+    const officialSkillPackages = this.officialSkillPackages
+      .filter((entry) => entry.keywords.some((keyword) => normalized.includes(keyword)))
+      .map((entry) => entry.package);
+
+    const customSkillPackages =
+      /(uploaded|custom|private|internal|github url|private repo|zip module|plugin from)/.test(normalized)
+        ? [
+            makeSkillPackage(
+              "custom_uploaded_skill",
+              "Custom uploaded skill",
+              "A manually provided ChipOS skill package from a private or uploaded source.",
+              "custom",
+              []
+            ).package,
+          ]
+        : [];
+
+    return { officialSkillPackages, customSkillPackages };
+  }
+
+  getOfficialSkillPackage(packageId: string): SkillPackage | null {
+    return this.officialSkillPackages.find((entry) => entry.package.packageId === packageId)?.package || null;
+  }
+
+  matchInstalledSkillPackage(input: string, installedSkills: SkillInstallation[]): SkillInstallation | null {
+    const activeInstalled = installedSkills.filter((entry) => entry.status === "installed");
+    if (!activeInstalled.length) return null;
+    const suggestions = this.suggestSkillPackages(input);
+    const suggestedPackageIds = new Set(suggestions.officialSkillPackages.map((entry) => entry.packageId));
+    return activeInstalled.find((entry) => suggestedPackageIds.has(entry.packageId)) || null;
   }
 
   resolveApp(input: string, requestedAppId?: string): ChipApp {

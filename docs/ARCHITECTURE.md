@@ -6,6 +6,8 @@ ChipOS is the company intelligence kernel.
 
 It is separate from any interface product. Nessha should eventually become one interface on top of this kind of core, not the place where the core is buried.
 
+For ChipOS v1, the kernel and the founder-facing browser app are delivered together on one server. The kernel still owns governance, memory, routing, and learning, but the first product embodiment is a self-hosted company app, not a separate downstream UI.
+
 ## Layers
 
 ### 1. Constitution
@@ -41,6 +43,25 @@ ChipOS stores:
 - workflow memory
 - experience memory
 - promoted playbooks
+
+### 4.5 Company policy
+
+ChipOS must know the company boundary before it chooses a model boundary.
+
+That means each company should carry policy for:
+
+- jurisdiction
+- deployment mode
+- default data region
+- cross-border transfer posture
+- restricted-data handling
+- approved provider classes
+
+This lets the same kernel support:
+
+- US cloud-first companies
+- EU region-locked companies
+- Vietnam sovereign-local companies
 
 ### 5. Runtime
 

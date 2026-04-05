@@ -7,8 +7,10 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
-    "demo": "tsx src/demo.ts",
-    "start": "tsx src/server.ts",
+    "demo": "CHIPOS_ALLOW_DEV_BOOTSTRAP=1 tsx src/demo.ts",
+    "installer:plan": "tsx src/bootstrap-installer-cli.ts",
+    "installer:serve": "tsx src/bootstrap-installer-http.ts",
+    "start": "CHIPOS_ALLOW_DEV_BOOTSTRAP=1 tsx src/server.ts",
     "test": "node --test --import tsx src/**/*.test.ts"
   },
   "engines": {

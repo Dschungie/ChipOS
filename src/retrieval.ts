@@ -31,6 +31,12 @@ export function buildRetrievalPlan(request: TaskRequest, preferredLane: Retrieva
 export function executeRetrieval(memory: MemoryStore, request: TaskRequest, plan: RetrievalPlan): RetrievalResult {
   return {
     plan,
-    nodes: memory.retrieve(request.company.companyId, plan.maxNodes),
+    nodes: memory.retrieve(request.company.companyId, {
+      limit: plan.maxNodes,
+      domains: plan.domains,
+      mustHaveDomains: plan.mustHaveDomains,
+      workspaceId: plan.anchors.workspaceId,
+      actorId: plan.anchors.actorId,
+    }),
   };
 }
