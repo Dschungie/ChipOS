@@ -13,20 +13,21 @@ export function renderBootstrapInstallerHtml(): string {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>ChipOS Bootstrap Installer</title>
+    <title>ChipOS Server Bootstrap</title>
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
     <div class="installer-shell">
       <aside class="control-rail">
         <div class="brand-block">
-          <p class="eyebrow">Local Bootstrap Control</p>
-          <h1>ChipOS Installer</h1>
+          <p class="eyebrow">Server Bootstrap Control</p>
+          <h1>ChipOS Server Bootstrap</h1>
           <p class="lede">
-            Deterministic bootstrap to the 75% browser handoff, with the last 25% reserved for ChipOS background expansion.
+            Deterministic bootstrap for the supported server-first ChipOS install path, with the last 25% reserved for ChipOS background expansion after handoff.
           </p>
           <div class="chip-row">
             <span class="chip accent">127.0.0.1 only</span>
+            <span class="chip">Server path only</span>
             <span class="chip">Founders first</span>
             <span class="chip">Resume safe</span>
           </div>
@@ -36,7 +37,7 @@ export function renderBootstrapInstallerHtml(): string {
           <div class="panel-heading">
             <div>
               <p class="eyebrow">Bootstrap Input</p>
-              <h2>Installer controls</h2>
+              <h2>Server bootstrap controls</h2>
             </div>
             <button id="load-example-button" type="button" class="ghost">Load example</button>
           </div>
@@ -112,7 +113,7 @@ export function renderBootstrapInstallerHtml(): string {
             </label>
             <label class="full-width">
               <span>State file</span>
-              <input id="state-file" type="text" autocomplete="off" placeholder="./runtime-state/chipos-bootstrap-installer.json" />
+              <input id="state-file" type="text" autocomplete="off" placeholder="chipos-bootstrap-installer.json" />
             </label>
           </div>
           <div class="action-row">
@@ -121,7 +122,7 @@ export function renderBootstrapInstallerHtml(): string {
             <button id="resume-bootstrap-button" type="button" class="ghost">Resume</button>
             <button id="reload-checkpoint-button" type="button" class="ghost">Reload checkpoint</button>
           </div>
-          <p id="status-banner" class="status-banner">Waiting for bootstrap input.</p>
+          <p id="status-banner" class="status-banner">Waiting for server bootstrap input.</p>
         </section>
       </aside>
 
@@ -129,9 +130,9 @@ export function renderBootstrapInstallerHtml(): string {
         <section class="hero-band">
           <div>
             <p class="eyebrow">Bootstrap report</p>
-            <h2 id="report-headline">No installer report yet.</h2>
+            <h2 id="report-headline">No bootstrap report yet.</h2>
             <p id="report-message" class="lede secondary">
-              Preview the deterministic plan or run bootstrap to generate founder-readable state.
+              Preview the deterministic server plan or run bootstrap to generate founder-readable state.
             </p>
           </div>
           <div class="hero-metrics">
@@ -221,6 +222,12 @@ export function renderBootstrapInstallerHtml(): string {
                 ChipOS is live. Background expansion now continues inside the app.
               </p>
               <div id="recovery-handoff-url" class="activity-log-command" hidden></div>
+              <div id="recovery-founder-access" class="mini-list empty" hidden>
+                Founder access details will appear here after the live handoff is prepared.
+              </div>
+              <p id="recovery-founder-access-summary" class="focused-step-detail" hidden>
+                The installer will publish the founder access kit here once live sign-in is ready.
+              </p>
               <div id="recovery-blocker" class="issue-item is-error" hidden></div>
               <div id="recovery-checklist" class="mini-list empty">Recovery guidance will appear here.</div>
               <div class="action-row recovery-actions">
@@ -534,6 +541,18 @@ select:focus {
   transform: translateY(-1px);
 }
 
+input.is-invalid,
+select.is-invalid {
+  border-color: rgba(217, 60, 103, 0.55);
+  box-shadow: 0 0 0 4px rgba(217, 60, 103, 0.12);
+}
+
+input.is-warning,
+select.is-warning {
+  border-color: rgba(255, 143, 77, 0.55);
+  box-shadow: 0 0 0 4px rgba(255, 143, 77, 0.12);
+}
+
 button {
   min-height: 46px;
   border-radius: 999px;
@@ -591,6 +610,12 @@ button:disabled {
   border-color: rgba(47, 157, 115, 0.22);
   background: rgba(233, 255, 246, 0.94);
   color: var(--success);
+}
+
+.status-banner.is-warning {
+  border-color: rgba(255, 143, 77, 0.26);
+  background: rgba(255, 245, 236, 0.96);
+  color: var(--warning);
 }
 
 .hero-metrics {
@@ -1053,11 +1078,13 @@ const HANDOFF_CONFIRMATION_REFRESH_MS = 1500;
 
 const state = {
   issues: [],
+  formIssues: [],
   snapshot: null,
   report: null,
   checkpoint: null,
   stateFilePath: '',
   handoffCheck: null,
+  handoffSession: null,
   handoffCheckLoading: false,
   handoffSessionLoading: false,
   handoffCheckKey: '',
@@ -1110,6 +1137,165 @@ function installerPayload() {
   if (stateFile) payload.stateFile = stateFile;
   if (maxSteps) payload.maxSteps = Number(maxSteps);
   return payload;
+}
+
+function installerFieldId(field) {
+  switch (field) {
+    case 'serverHost': return 'server-host';
+    case 'rootPassword': return 'root-password';
+    case 'ownerEmail': return 'owner-email';
+    case 'ownerPassword': return 'owner-password';
+    case 'engineAccountLabel': return 'engine-account-label';
+    case 'engineApiKey': return 'engine-api-key';
+    default: return '';
+  }
+}
+
+function applyFormIssues(issues) {
+  state.formIssues = Array.isArray(issues) ? issues : [];
+  const errorFields = new Set(state.formIssues.filter(function (issue) {
+    return issue.severity === 'error';
+  }).map(function (issue) { return issue.field; }));
+  const warningFields = new Set(state.formIssues.filter(function (issue) {
+    return issue.severity === 'warning';
+  }).map(function (issue) { return issue.field; }));
+  ['serverHost', 'rootPassword', 'ownerEmail', 'ownerPassword', 'engineAccountLabel', 'engineApiKey']
+    .forEach(function (field) {
+      const fieldId = installerFieldId(field);
+      if (!fieldId) return;
+      const element = $(fieldId);
+      if (!element) return;
+      element.classList.toggle('is-invalid', errorFields.has(field));
+      element.classList.toggle('is-warning', !errorFields.has(field) && warningFields.has(field));
+    });
+  renderIssues();
+}
+
+function validateInstallerForm(options) {
+  const issues = [];
+  const serverHost = $('server-host').value.trim();
+  const rootPassword = $('root-password').value.trim();
+  const ownerEmail = $('owner-email').value.trim();
+  const ownerPassword = $('owner-password').value.trim();
+  const authMode = $('engine-auth-mode').value;
+  const engineAccountLabel = $('engine-account-label').value.trim();
+  const engineApiKey = $('engine-api-key').value.trim();
+
+  if (!serverHost) {
+    issues.push({
+      code: 'server_host_required',
+      field: 'serverHost',
+      severity: 'error',
+      message: 'Server IP or domain is required for bootstrap.',
+    });
+  } else {
+    const unsafeHost = /[\\s\\x60"'$&;|<>\\\\]/.test(serverHost);
+    const allowedHost = /^[a-zA-Z0-9._:\\-\\[\\]]+$/.test(serverHost);
+    const hasBracket = serverHost.includes('[') || serverHost.includes(']');
+    const isBracketed =
+      serverHost.startsWith('[') &&
+      serverHost.endsWith(']') &&
+      serverHost.indexOf('[') === 0 &&
+      serverHost.lastIndexOf(']') === serverHost.length - 1;
+    const hasColon = serverHost.includes(':');
+    const invalidBracketUsage = hasBracket && !isBracketed;
+    const invalidColonUsage = hasColon && !isBracketed;
+    if (unsafeHost || !allowedHost || invalidBracketUsage || invalidColonUsage) {
+      issues.push({
+        code: 'server_host_invalid',
+        field: 'serverHost',
+        severity: 'error',
+        message:
+          'Server host must be a valid hostname or IP address without spaces or shell characters. IPv6 addresses must be bracketed (for example [2001:db8::1]); port overrides are not supported.',
+      });
+    }
+  }
+
+  if (!rootPassword) {
+    issues.push({
+      code: 'root_password_required',
+      field: 'rootPassword',
+      severity: 'error',
+      message: 'Root password is required for deterministic bootstrap.',
+    });
+  } else if (rootPassword.length < 8) {
+    issues.push({
+      code: 'root_password_too_short',
+      field: 'rootPassword',
+      severity: 'error',
+      message: 'Root password must be at least 8 characters long.',
+    });
+  }
+
+  if (!ownerEmail) {
+    issues.push({
+      code: 'owner_email_required',
+      field: 'ownerEmail',
+      severity: 'error',
+      message: 'Owner email is required for the first login path.',
+    });
+  } else if (!ownerEmail.includes('@')) {
+    issues.push({
+      code: 'owner_email_invalid',
+      field: 'ownerEmail',
+      severity: 'error',
+      message: 'Owner email must look like a valid email address.',
+    });
+  }
+
+  if (!ownerPassword) {
+    issues.push({
+      code: 'owner_password_required',
+      field: 'ownerPassword',
+      severity: 'error',
+      message: 'Owner password is required for bootstrap.',
+    });
+  } else if (ownerPassword.length < 12) {
+    issues.push({
+      code: 'owner_password_too_short',
+      field: 'ownerPassword',
+      severity: 'error',
+      message: 'Owner password must be at least 12 characters long.',
+    });
+  }
+
+  if (authMode === 'api_key' && !engineApiKey) {
+    issues.push({
+      code: 'engine_api_key_required',
+      field: 'engineApiKey',
+      severity: 'error',
+      message: 'API key engine mode requires an engine API key.',
+    });
+  }
+
+  if (authMode === 'account_login' && !engineAccountLabel) {
+    issues.push({
+      code: 'engine_account_label_missing',
+      field: 'engineAccountLabel',
+      severity: 'warning',
+      message: 'Subscription login works better when the installer records an account label.',
+    });
+  }
+
+  applyFormIssues(issues);
+
+  const hasError = issues.some(function (issue) { return issue.severity === 'error'; });
+  const hasWarning = issues.some(function (issue) { return issue.severity === 'warning'; });
+  if (options && options.silent) return !hasError;
+  if (hasError) {
+    setStatus('Installer input needs attention before continuing.', 'error');
+    return false;
+  }
+  if (hasWarning) {
+    setStatus('Installer input has warnings. You can continue if the values are intentional.', 'warning');
+  }
+  return true;
+}
+
+async function fetchCheckpointPayload() {
+  const stateFile = $('state-file').value.trim();
+  const suffix = stateFile ? '?stateFile=' + encodeURIComponent(stateFile) : '';
+  return requestJson('/installer/checkpoint' + suffix);
 }
 
 function hydrateInstallerForm(installer) {
@@ -1169,6 +1355,10 @@ function clearHandoffCheck() {
   state.handoffCheckKey = '';
 }
 
+function clearHandoffSession() {
+  state.handoffSession = null;
+}
+
 function clearHandoffConfirmationRefresh() {
   if (state.handoffConfirmationRefreshTimer) {
     clearTimeout(state.handoffConfirmationRefreshTimer);
@@ -1204,6 +1394,7 @@ function applyEnvelope(payload) {
   }
   if (!(state.report && state.report.resumeMode === 'handoff_ready' && state.report.browserHandoffUrl)) {
     clearHandoffCheck();
+    clearHandoffSession();
     clearHandoffConfirmation();
   }
   syncSelectedStep();
@@ -1254,13 +1445,14 @@ function timelineStatusLabel(step) {
 
 function renderIssues() {
   const host = $('validation-issues');
-  if (!state.issues.length) {
+  const allIssues = state.formIssues.concat(state.issues);
+  if (!allIssues.length) {
     host.className = 'issue-stack empty';
     host.textContent = 'No validation issues.';
     return;
   }
   host.className = 'issue-stack';
-  host.innerHTML = state.issues.map(function (issue) {
+  host.innerHTML = allIssues.map(function (issue) {
     return '<div class="' + issueClass(issue) + '">' +
       '<strong>' + escapeHtml(issue.field) + '</strong>' +
       '<p>' + escapeHtml(issue.message) + '</p>' +
@@ -1348,11 +1540,32 @@ function handoffSessionConfirmed() {
   return Boolean(state.handoffConfirmation && state.handoffConfirmation.status === 'confirmed');
 }
 
+function founderAccessKit() {
+  return state.handoffSession && state.handoffSession.founderAccessKit
+    ? state.handoffSession.founderAccessKit
+    : null;
+}
+
+function dateTimeLabel(iso) {
+  if (!iso) return 'Not available';
+  try {
+    return new Date(iso).toLocaleString([], {
+      year: 'numeric',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch (error) {
+    return String(iso);
+  }
+}
+
 function installerLiveHeadline(report) {
   if (handoffSessionConfirmed()) {
     return 'ChipOS is live for the founder.';
   }
-  return report ? report.founderHeadline : 'No installer report yet.';
+  return report ? report.founderHeadline : 'No bootstrap report yet.';
 }
 
 function installerLiveMessage(report) {
@@ -1379,7 +1592,7 @@ function installerLiveMessage(report) {
     }
     return 'The first live founder session is confirmed. ChipOS now finishes its remaining background expansion inside the app.';
   }
-  return report ? report.founderMessage : 'Preview the deterministic plan or run bootstrap to generate founder-readable state.';
+  return report ? report.founderMessage : 'Preview the deterministic server plan or run bootstrap to generate founder-readable state.';
 }
 
 function installerLiveAction(report) {
@@ -1442,6 +1655,8 @@ function renderRecovery() {
   const report = state.report;
   const host = $('recovery-card');
   const handoffHost = $('recovery-handoff-url');
+  const founderAccessHost = $('recovery-founder-access');
+  const founderAccessSummary = $('recovery-founder-access-summary');
   const blockerHost = $('recovery-blocker');
   const signInHint = $('recovery-signin-hint');
   const liveSummary = $('recovery-live-summary');
@@ -1449,6 +1664,7 @@ function renderRecovery() {
   const checkHandoffButton = $('recovery-check-handoff-button');
   const canOpenApp = Boolean(report && report.browserHandoffUrl && report.resumeMode === 'handoff_ready');
   const ownerEmail = handoffOwnerEmail();
+  const accessKit = founderAccessKit();
   host.className = 'recovery-card is-' + escapeHtml(handoffSessionConfirmed() ? 'live' : (report ? report.recoveryTone : 'progressing'));
   $('recovery-title').textContent = handoffSessionConfirmed()
     ? 'Founder session confirmed in live ChipOS.'
@@ -1467,6 +1683,28 @@ function renderRecovery() {
   } else {
     handoffHost.hidden = true;
     handoffHost.textContent = '';
+  }
+
+  if (accessKit) {
+    founderAccessHost.hidden = false;
+    founderAccessSummary.hidden = false;
+    founderAccessSummary.textContent = handoffSessionConfirmed()
+      ? 'Founder handoff is active. These are the current live ChipOS access details.'
+      : 'Founder handoff is prepared. Use this access kit to enter the live ChipOS interface.';
+    renderMiniList('recovery-founder-access', [
+      { title: 'Preview URL', detail: accessKit.previewUrl },
+      { title: 'Founder access URL', detail: accessKit.accessUrl },
+      { title: 'Access mode', detail: String(accessKit.accessMode || '').replace(/_/g, ' ') },
+      { title: 'Founder account', detail: accessKit.ownerEmail },
+      { title: 'Expires', detail: dateTimeLabel(accessKit.expiresAt) },
+      { title: 'Next step', detail: accessKit.nextStep },
+    ], 'Founder access details will appear here after the live handoff is prepared.');
+  } else {
+    founderAccessHost.hidden = true;
+    founderAccessSummary.hidden = true;
+    founderAccessSummary.textContent = '';
+    founderAccessHost.className = 'mini-list empty';
+    founderAccessHost.textContent = 'Founder access details will appear here after the live handoff is prepared.';
   }
 
   if (canOpenApp && handoffSessionConfirmed()) {
@@ -1778,6 +2016,11 @@ function handleActivityFilterChange() {
 function updateEngineAuthFields() {
   const usesApiKey = $('engine-auth-mode').value === 'api_key';
   $('engine-api-key-field').hidden = !usesApiKey;
+  validateInstallerForm({ silent: true });
+}
+
+function handleInstallerFieldInput() {
+  validateInstallerForm({ silent: true });
 }
 
 async function loadExample() {
@@ -1795,6 +2038,9 @@ async function loadExample() {
 }
 
 async function previewPlan() {
+  if (!validateInstallerForm()) {
+    return;
+  }
   setBusy(true);
   setStatus('Building deterministic bootstrap plan...');
   try {
@@ -1815,7 +2061,23 @@ async function previewPlan() {
 }
 
 async function runBootstrap(path) {
+  const isResume = path.indexOf('resume') >= 0;
+  if (!validateInstallerForm()) {
+    return;
+  }
   setBusy(true);
+  if (isResume && !state.checkpoint) {
+    setStatus('Checking for checkpoint before resume...');
+    try {
+      const payload = await fetchCheckpointPayload();
+      applyEnvelope(payload);
+      $('state-file').value = payload.stateFilePath || $('state-file').value;
+    } catch (error) {
+      setStatus(error.message || 'No checkpoint available yet.', 'error');
+      setBusy(false);
+      return;
+    }
+  }
   startCheckpointRefresh();
   setStatus(path.indexOf('resume') >= 0 ? 'Resuming deterministic bootstrap...' : 'Running deterministic bootstrap...');
   try {
@@ -1866,12 +2128,10 @@ async function refreshCheckpointDuringRun() {
 }
 
 async function reloadCheckpoint() {
-  const stateFile = $('state-file').value.trim();
   setBusy(true);
   setStatus('Reloading checkpoint report...');
   try {
-    const suffix = stateFile ? '?stateFile=' + encodeURIComponent(stateFile) : '';
-    const payload = await requestJson('/installer/checkpoint' + suffix);
+    const payload = await fetchCheckpointPayload();
     applyEnvelope(payload);
     $('state-file').value = payload.stateFilePath || $('state-file').value;
     setStatus('Checkpoint report reloaded.', 'success');
@@ -1991,6 +2251,7 @@ function openHandoffApp() {
     setStatus('ChipOS is not ready for app handoff yet.', 'error');
     return;
   }
+  clearHandoffSession();
   state.handoffSessionLoading = true;
   renderRecovery();
   requestJson('/installer/handoff/session', {
@@ -1999,6 +2260,7 @@ function openHandoffApp() {
       installerOrigin: window.location.origin
     })),
   }).then(function (payload) {
+    state.handoffSession = payload;
     state.handoffConfirmationToken = payload.confirmationToken || '';
     state.handoffConfirmation = state.handoffConfirmationToken
       ? {
@@ -2019,6 +2281,7 @@ function openHandoffApp() {
     }
     setStatus(payload.summary || 'Opened the live ChipOS app in a new tab.', 'success');
   }).catch(function (error) {
+    clearHandoffSession();
     setStatus(error.message || 'Could not prepare the live ChipOS app handoff.', 'error');
   }).finally(function () {
     state.handoffSessionLoading = false;
@@ -2038,6 +2301,12 @@ $('recovery-check-handoff-button').addEventListener('click', function () {
   });
 });
 $('engine-auth-mode').addEventListener('change', updateEngineAuthFields);
+$('server-host').addEventListener('input', handleInstallerFieldInput);
+$('root-password').addEventListener('input', handleInstallerFieldInput);
+$('owner-email').addEventListener('input', handleInstallerFieldInput);
+$('owner-password').addEventListener('input', handleInstallerFieldInput);
+$('engine-account-label').addEventListener('input', handleInstallerFieldInput);
+$('engine-api-key').addEventListener('input', handleInstallerFieldInput);
 $('activity-filter').addEventListener('change', handleActivityFilterChange);
 
 loadExample().then(previewPlan);

@@ -664,6 +664,20 @@ export function createSshBootstrapInstallerTransport(
             stderrSnippet: outputSnippet(sshpassCheck) || "sshpass not available",
           };
         }
+        const sshCheck = await shellRunner({
+          command: "command -v ssh >/dev/null 2>&1",
+          timeoutMs,
+        });
+        if (sshCheck.code !== 0) {
+          return {
+            status: "failed",
+            summary: `Bootstrap step "${input.step.title}" needs the OpenSSH client (\`ssh\`) on the installer machine before password-based SSH bootstrap can continue.`,
+            commandPreview,
+            failureCategory: "founder_blocking",
+            exitCode: sshCheck.code,
+            stderrSnippet: outputSnippet(sshCheck) || "ssh not available",
+          };
+        }
       }
       if (plans.some(needsLocalRsync)) {
         const rsyncCheck = await shellRunner({

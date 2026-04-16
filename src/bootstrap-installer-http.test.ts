@@ -205,25 +205,59 @@ test("bootstrap installer HTTP server serves the local installer shell and asset
     const healthResponse = await fetch(`${started.origin}/health`);
     assert.equal(healthResponse.status, 200);
     assert.equal(healthResponse.headers.get("access-control-allow-origin"), null);
+    assert.equal(healthResponse.headers.get("cache-control"), "no-store");
+    assert.equal(healthResponse.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(healthResponse.headers.get("x-frame-options"), "DENY");
+    assert.equal(healthResponse.headers.get("referrer-policy"), "no-referrer");
 
     const htmlResponse = await fetch(`${started.origin}/`);
     assert.equal(htmlResponse.status, 200);
+    assert.equal(htmlResponse.headers.get("cache-control"), "no-store");
+    assert.equal(htmlResponse.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(htmlResponse.headers.get("x-frame-options"), "DENY");
+    assert.equal(htmlResponse.headers.get("referrer-policy"), "no-referrer");
+    assert.match(String(htmlResponse.headers.get("content-security-policy") || ""), /default-src 'self'/i);
     const html = await htmlResponse.text();
-    assert.match(html, /ChipOS Installer/i);
+    assert.match(html, /ChipOS Server Bootstrap/i);
     assert.match(html, /\/app\.js/);
     assert.match(html, /\/app\.css/);
 
     const scriptResponse = await fetch(`${started.origin}/app.js`);
     assert.equal(scriptResponse.status, 200);
+    assert.equal(scriptResponse.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(scriptResponse.headers.get("x-frame-options"), "DENY");
     const script = await scriptResponse.text();
     assert.match(script, /\/installer\/plan/);
     assert.match(script, /loadExample\(\)\.then\(previewPlan\)/);
 
     const styleResponse = await fetch(`${started.origin}/app.css`);
     assert.equal(styleResponse.status, 200);
+    assert.equal(styleResponse.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(styleResponse.headers.get("x-frame-options"), "DENY");
     const css = await styleResponse.text();
     assert.match(css, /\.installer-shell/);
     assert.match(css, /--accent: #ef5b98/i);
+  } finally {
+    await stopInstallerServer(started.server);
+  }
+});
+
+test("bootstrap installer HTTP server rejects cross-site browser POSTs", async () => {
+  const started = await startInstallerServer();
+  try {
+    const response = await fetch(`${started.origin}/installer/plan`, {
+      method: "POST",
+      headers: {
+        origin: "https://evil.example",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(validRunRequest()),
+    });
+
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.json(), {
+      error: "Cross-site browser request blocked",
+    });
   } finally {
     await stopInstallerServer(started.server);
   }
@@ -715,11 +749,32 @@ test("bootstrap installer HTTP server prepares a one-time session handoff URL", 
     const payload = await response.json();
     assert.equal(payload.ok, true);
     assert.equal(payload.browserHandoffUrl, handoff.origin);
-    assert.match(String(payload.sessionHandoffUrl), /handoffToken=handoff_test_token/);
-    assert.match(String(payload.sessionHandoffUrl), /installerOrigin=/);
-    assert.match(String(payload.sessionHandoffUrl), /installerConfirmationToken=/);
-    assert.match(String(payload.sessionHandoffUrl), /installerHandoff=1/);
-    assert.match(String(payload.sessionHandoffUrl), /companyId=/);
+    const sessionHandoffUrl = new URL(String(payload.sessionHandoffUrl));
+    const fragmentParams = new URLSearchParams(sessionHandoffUrl.hash.replace(/^#/, ""));
+    assert.equal(sessionHandoffUrl.searchParams.has("handoffToken"), false);
+    assert.equal(fragmentParams.get("handoffToken"), "handoff_test_token");
+    assert.equal(fragmentParams.get("installerOrigin"), started.origin);
+    assert.equal(fragmentParams.get("installerConfirmationToken"), String(payload.confirmationToken));
+    assert.equal(fragmentParams.get("installerHandoff"), "1");
+    assert.equal(fragmentParams.get("companyId"), companyId);
+    assert.equal(payload.founderAccessKit.previewUrl, handoff.origin);
+    assert.equal(payload.founderAccessKit.accessUrl, payload.sessionHandoffUrl);
+    assert.equal(
+      payload.founderAccessKit.accessMode,
+      "one_time_founder_handoff"
+    );
+    assert.equal(
+      payload.founderAccessKit.ownerEmail,
+      request.installer.ownerEmail
+    );
+    assert.equal(
+      payload.founderAccessKit.expiresAt,
+      DEFAULT_MOCK_HANDOFF_EXPIRES_AT
+    );
+    assert.match(
+      String(payload.founderAccessKit.nextStep),
+      /continue inside the live Chip interface/i
+    );
     assert.match(
       String(payload.confirmationToken),
       /^installer_confirm_[a-f0-9]{40}$/
@@ -834,8 +889,12 @@ test("bootstrap installer HTTP server ignores non-loopback installer origin valu
     assert.equal(response.status, 200);
     const payload = await response.json();
     const sessionHandoffUrl = String(payload.sessionHandoffUrl || "");
-    assert.match(sessionHandoffUrl, /handoffToken=handoff_test_token/);
-    assert.doesNotMatch(sessionHandoffUrl, /installerOrigin=/);
+    const sessionUrl = new URL(sessionHandoffUrl);
+    const fragmentParams = new URLSearchParams(sessionUrl.hash.replace(/^#/, ""));
+    assert.equal(sessionUrl.searchParams.has("handoffToken"), false);
+    assert.equal(fragmentParams.get("handoffToken"), "handoff_test_token");
+    assert.equal(fragmentParams.has("installerOrigin"), false);
+    assert.equal(payload.founderAccessKit.accessUrl, sessionHandoffUrl);
   } finally {
     await stopMockHandoffServer(handoff.server);
     await stopInstallerServer(started.server);

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import process from "node:process";
+import { pathToFileURL } from "node:url";
 import {
   createBootstrapInstallSnapshot,
   summarizeBootstrapInstallSnapshot,
@@ -228,6 +229,15 @@ function renderRunSummary(
     "Founder action:",
     `- ${report.founderAction}`
   );
+  if (report.founderPreviewUrl || report.founderAccessSummary) {
+    lines.push("", "Founder handoff:");
+    if (report.founderPreviewUrl) {
+      lines.push(`- Preview URL: ${report.founderPreviewUrl}`);
+    }
+    lines.push(`- Access mode: ${report.founderAccessMode.replace(/_/g, " ")}`);
+    lines.push(`- Founder account: ${report.ownerEmail}`);
+    lines.push(`- ${report.founderAccessSummary}`);
+  }
   if (report.resumeMode === "continue" && report.resumeRecommended) {
     lines.push(
       `- Continue with the same installer config and \`--resume --state-file ${stateFilePath}\`.`
@@ -245,7 +255,7 @@ function renderRunSummary(
     );
   } else if (report.resumeMode === "handoff_ready") {
     lines.push(
-      "- Open ChipOS in the browser and continue with background expansion inside the live app."
+      "- Open the founder preview, complete live sign-in, and continue with background expansion inside the live app."
     );
   }
   lines.push(
@@ -266,8 +276,21 @@ function renderRunSummary(
   return lines.join("\n") + "\n";
 }
 
-async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
+function loadCheckpointOrExit(
+  store: BootstrapInstallerCheckpointFileStore,
+  resume: boolean
+) {
+  if (!resume) return null;
+  const checkpoint = store.load();
+  if (!checkpoint) {
+    process.stderr.write("No bootstrap checkpoint found to resume.\n");
+    process.exit(1);
+  }
+  return checkpoint;
+}
+
+export async function runBootstrapInstallerCli(argv: string[] = process.argv.slice(2)): Promise<void> {
+  const args = parseArgs(argv);
   if (args.showExample) {
     process.stdout.write(JSON.stringify(exampleInput(), null, 2) + "\n");
     return;
@@ -318,10 +341,11 @@ async function main(): Promise<void> {
         args.transport === "ssh"
           ? createSshBootstrapInstallerTransport()
           : createDryRunBootstrapInstallerTransport();
+      const checkpoint = loadCheckpointOrExit(checkpointStore, args.resume);
       const result = await runBootstrapInstallerToBoundary({
         installer: input,
         transport,
-        checkpoint: args.resume ? checkpointStore.load() : null,
+        checkpoint,
         maxSteps: args.maxSteps || undefined,
       });
       checkpointStore.save(result.checkpoint);
@@ -343,10 +367,11 @@ async function main(): Promise<void> {
         args.transport === "ssh"
           ? createSshBootstrapInstallerTransport()
           : createDryRunBootstrapInstallerTransport();
+      const checkpoint = loadCheckpointOrExit(checkpointStore, args.resume);
       const result = await runBootstrapInstallerToBoundary({
         installer: input,
         transport,
-        checkpoint: args.resume ? checkpointStore.load() : null,
+        checkpoint,
         maxSteps: args.maxSteps || undefined,
       });
       checkpointStore.save(result.checkpoint);
@@ -379,10 +404,11 @@ async function main(): Promise<void> {
       args.transport === "ssh"
         ? createSshBootstrapInstallerTransport()
         : createDryRunBootstrapInstallerTransport();
+    const checkpoint = loadCheckpointOrExit(checkpointStore, args.resume);
     const result = await runBootstrapInstallerToBoundary({
       installer: input,
       transport,
-      checkpoint: args.resume ? checkpointStore.load() : null,
+      checkpoint,
       maxSteps: args.maxSteps || undefined,
     });
     checkpointStore.save(result.checkpoint);
@@ -393,11 +419,23 @@ async function main(): Promise<void> {
   process.stdout.write(renderTextPlan(input));
 }
 
-void main().catch((error) => {
-  const message =
-    error instanceof Error && error.message
-      ? error.message
-      : "Unexpected installer CLI error.";
-  process.stderr.write(`${message}\n`);
-  process.exit(1);
-});
+function isEntrypoint(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return import.meta.url === pathToFileURL(entry).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isEntrypoint()) {
+  void runBootstrapInstallerCli().catch((error) => {
+    const message =
+      error instanceof Error && error.message
+        ? error.message
+        : "Unexpected installer CLI error.";
+    process.stderr.write(`${message}\n`);
+    process.exit(1);
+  });
+}

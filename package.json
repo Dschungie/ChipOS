@@ -2,14 +2,18 @@
   "name": "chipos",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "ChipOS is a model-agnostic company intelligence kernel with governed execution, structured memory, and app-skill orchestration.",
   "scripts": {
+    "bootstrap": "tsx src/chipos-bootstrap-cli.ts",
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "demo": "CHIPOS_ALLOW_DEV_BOOTSTRAP=1 tsx src/demo.ts",
     "installer:plan": "tsx src/bootstrap-installer-cli.ts",
+    "installer:auto": "tsx src/bootstrap-installer-auto.ts",
     "installer:serve": "tsx src/bootstrap-installer-http.ts",
+    "repair": "tsx src/chipos-repair-cli.ts",
     "start": "CHIPOS_ALLOW_DEV_BOOTSTRAP=1 tsx src/server.ts",
     "test": "node --test --import tsx src/**/*.test.ts"
   },
