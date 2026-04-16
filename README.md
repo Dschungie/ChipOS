@@ -1,182 +1,279 @@
 # ChipOS
 
-ChipOS is a fresh intelligence kernel for companies.
+ChipOS gives non-technical founders, operators, and companies their own company operating system.
 
-It is not just a model wrapper. It is the company-side control plane that:
+ChipOS is not meant to be introduced through a traditional installer. It is deployed through a supported coding agent from the official open-source repository. Today, the official first-time deployment path is a supported server you control. The coding agent audits the real server, adapts the deployment to the actual environment, installs the protected Chip base, verifies health, prepares founder access, and then hands the founder into the live Chip experience in the browser.
 
-- receives owner intent
-- resolves company context and memory
-- selects the right app, skill, and execution lane
-- governs action through policy and approval
-- records outcomes
-- promotes successful work into reusable company intelligence
+Every ChipOS install starts with the same protected Chip base. After that, each company builds its own operating layer on top.
 
-## What ChipOS Is
+One prompt. One repository. One governed branching flow to bringing ChipOS online.
 
-ChipOS is built as:
+## At A Glance
 
-- a kernel
-- a structured memory system
-- an app and skill registry
-- a model and executor abstraction layer
-- a learning and promotion loop
-- a minimal API surface
-- a built-in founder browser workspace served directly by the server
+- Entry: paste one prompt into a supported coding agent
+- Official first install today: supported server deployment
+- Fallback when the real server is not ready yet: managed setup / operator handoff
+- Source of truth: this open-source repository
+- Protected first layer: the Chip base
+- Human control: approval-aware and phase-visible deployment
+- Handoff: founder enters live Chip in the browser
 
-ChipOS can still power other products, but the repository now also includes the first-party founder surface for the `General` channel.
+## Why Founders Trust This
 
-## Current Scope
+- Open source: the deployment model is defined in this repository
+- Protected base: every valid ChipOS install begins with the same Chip foundation
+- Approval-aware: destructive changes require human approval
+- Health-verified: ChipOS is not considered live until health and browser access are confirmed
+- Clear handoff: the founder receives a preview URL, temporary access, and the next step
 
-This repository now includes:
+## Deployment Flow
 
-- constitutional movement rules
-- task contracts
-- internal glyph signals as additive orientation only
+```mermaid
+flowchart LR
+    A["Founder Copies Prompt"] --> B["Coding Agent Reads Repo"]
+    B --> C["Phase 1-2: Audit and Prepare"]
+    C --> D["Phase 3: Install Protected Chip Base"]
+    D --> E["Phase 4: Publish Founder Access"]
+    E --> F["Phase 5: Founder Claim in Browser"]
+    F --> G["Company Layer Expands Inside ChipOS"]
+```
+
+## Quick Start
+
+Paste this into a supported coding agent:
+
+```text
+First ask whether I want:
+1. the supported ChipOS server deployment on a real server I already have,
+2. a local preview path on this machine, or
+3. a managed setup / operator handoff path because I still need help with the real server target.
+
+If I choose server deployment, first confirm that the current machine is the real supported server target. If the current machine is only a local laptop or desktop, stop and ask for the actual server SSH host or command, the server IP or domain plus login user, or confirmation that I want a different path instead.
+If I choose local preview, explain clearly that ChipOS currently supports server-first deployment as the official non-technical install path, and that local preview on this machine does not replace the supported production path.
+If I choose managed setup / operator handoff, explain clearly that ChipOS still needs a supported server target for the official path, then ask for the minimum handoff details needed from the operator or internal team instead of pretending the founder should already know SSH and machine targeting.
+
+If I choose server deployment:
+
+Audit this server and install ChipOS from the official repository:
+https://github.com/Dschungie/ChipOS
+
+Read the repository instructions first.
+Follow the official ChipOS deployment contract only.
+Adapt the installation to the real server environment.
+Ask before destructive changes.
+Verify service health and browser access before finishing.
+Publish the founder preview URL and create founder claim access before completion.
+Then give me the final ChipOS URL, the founder access details, and the next founder step.
+```
+
+This short prompt is the public entrypoint. The detailed rules for the coding agent live in:
+
+- [INSTALL.md](./INSTALL.md)
+- [AGENTS.md](./AGENTS.md)
+- [DEPLOYMENT_CONTRACT.md](./DEPLOYMENT_CONTRACT.md)
+- [DEPLOYMENT_CHANNELS.md](./DEPLOYMENT_CHANNELS.md)
+- [INSTALL_FLOW.md](./INSTALL_FLOW.md)
+- [SUPPORTED_ENVIRONMENTS.md](./SUPPORTED_ENVIRONMENTS.md)
+
+The canonical public prompt also lives at [PROMPTS/install.md](./PROMPTS/install.md).
+
+For deployments that should point at a reviewed commit or tagged release, use [PROMPTS/install-from-reference.md](./PROMPTS/install-from-reference.md).
+
+For production use, prefer a tagged release or an explicitly reviewed commit when that deployment path is available in your environment. Do not treat an unreviewed moving target as a production safety guarantee.
+
+## Choose Your Path
+
+Today, ChipOS has one official first-time deployment path for non-technical operators:
+
+- supported server deployment
+
+And two important non-production or handoff branches the coding agent should surface clearly:
+
+- local preview on this machine
+- managed setup / operator handoff when the real server target is not ready yet
+
+That means:
+
+- a supported Ubuntu server you control
+- a supported coding agent
+- a governed bootstrap and founder handoff path
+
+Local operation still matters to ChipOS, but it currently shows up in a different place:
+
+- local-first execution after install
+- local runtime and local model paths inside ChipOS
+- developer or maintainer exploration of the repo
+
+These are not the same thing as a supported first-time local install for non-technical users.
+
+If a coding agent is asked to install ChipOS locally today, it should say so clearly instead of pretending that the official founder install path already exists on laptops or desktops.
+
+If the user chooses server deployment but the coding agent only sees a local laptop or desktop, it should stop and ask for the real server target instead of acting as if the wrong machine is the production destination.
+
+## Start Here
+
+If you are evaluating or deploying ChipOS as a founder, operator, or human reviewer, start here:
+
+1. [INSTALL.md](./INSTALL.md)
+2. [SUPPORTED_ENVIRONMENTS.md](./SUPPORTED_ENVIRONMENTS.md)
+3. [DEPLOYMENT_CHANNELS.md](./DEPLOYMENT_CHANNELS.md)
+4. [DEPLOYMENT_CONTRACT.md](./DEPLOYMENT_CONTRACT.md)
+
+If you are a coding agent deploying ChipOS, start here:
+
+1. [AGENTS.md](./AGENTS.md)
+2. [DEPLOYMENT_CONTRACT.md](./DEPLOYMENT_CONTRACT.md)
+3. [DEPLOYMENT_CHANNELS.md](./DEPLOYMENT_CHANNELS.md)
+4. [INSTALL_FLOW.md](./INSTALL_FLOW.md)
+5. [SUPPORTED_ENVIRONMENTS.md](./SUPPORTED_ENVIRONMENTS.md)
+
+## What ChipOS Installs
+
+### Protected Chip Base
+
+This is the non-negotiable layer that defines what Chip is and how Chip behaves. It includes:
+
+- security posture
+- data treatment rules
+- approval behavior
+- auditability
+- memory continuity
+- identity and context awareness
+- behavioral constitution
+- execution boundaries
+
+### Company Layer
+
+This is the company-specific operating layer that grows after the protected base is live. It can include:
+
+- workflows
+- internal tools
+- automations
+- apps
+- connectors
+- company memory extensions
+- org-specific policies
+- team operating structure
+
+## How ChipOS Comes Online
+
+ChipOS deployment follows five visible phases:
+
+1. Audit the environment
+2. Prepare the secure foundation
+3. Install the protected Chip base
+4. Publish and verify founder access
+5. Founder claim and company expansion
+
+Read the human walkthrough in [INSTALL.md](./INSTALL.md) and the detailed phase explanation in [INSTALL_FLOW.md](./INSTALL_FLOW.md).
+
+## Founder Handoff
+
+ChipOS deployment is not complete when the service is merely healthy.
+
+ChipOS deployment is complete when all of the following are true:
+
+- the protected Chip base is installed
+- the live app is reachable in the browser
+- the founder has a preview URL or founder entrypoint
+- temporary founder access has been prepared
+- the founder knows the next step inside ChipOS
+
+The intended completion shape is:
+
+- installed
+- published
+- claimed
+
+The coding agent installs the base. ChipOS then hands the founder into the live interface.
+
+## Repository Truth
+
+These files define the current deployment model:
+
+- [INSTALL.md](./INSTALL.md)
+- [AGENTS.md](./AGENTS.md)
+- [DEPLOYMENT_CONTRACT.md](./DEPLOYMENT_CONTRACT.md)
+- [DEPLOYMENT_CHANNELS.md](./DEPLOYMENT_CHANNELS.md)
+- [INSTALL_FLOW.md](./INSTALL_FLOW.md)
+- [CHANGELOG.md](./CHANGELOG.md)
+- [SUPPORTED_ENVIRONMENTS.md](./SUPPORTED_ENVIRONMENTS.md)
+- [PROMPTS/install.md](./PROMPTS/install.md)
+- [PROMPTS/install-from-reference.md](./PROMPTS/install-from-reference.md)
+
+Historical and deeper architecture references remain in:
+
+- [docs/AI_FIRST_DEPLOYMENT_MODEL.md](./docs/AI_FIRST_DEPLOYMENT_MODEL.md)
+- [docs/CHIP_BASE_AND_EXECUTION_MODEL.md](./docs/CHIP_BASE_AND_EXECUTION_MODEL.md)
+- [docs/RELEASE_PROCESS.md](./docs/RELEASE_PROCESS.md)
+
+The root deployment docs above are the current public source of truth.
+
+## Current Product Surface
+
+This repository currently includes:
+
 - company policy and jurisdiction-aware execution boundaries
-- company, workspace, actor, workflow, and experience memory primitives
-- persistent kernel state for policies, memory, playbooks, and task records
+- task contracts and execution routing
+- structured memory, retrieval, experiences, and playbook promotion
 - app and skill registries
-- model provider abstraction
-- executor routing
-- a simple promotion engine for successful repeated tasks
-- a minimal HTTP API and demo flow
-- a built-in web app that opens the active `General` founder session from one bootstrap payload
+- OpenClaw-compatible skill metadata import into the governed custom-skill lifecycle
+- founder-triggered adapter review for compatible imported capabilities
+- a built-in founder browser workspace served directly by the server
+- background setup, repair, and guided self-expansion inside ChipOS
 
-## Scripts
+OpenClaw-compatible imports currently bring skill metadata into the governed ChipOS skill lifecycle. Founders can run an explicit adapter review to map compatible imports into an existing ChipOS app and lane, but ChipOS still does not execute arbitrary OpenClaw runtimes directly.
 
+## Supported Deployment Summary
+
+ChipOS currently treats these as the first supported deployment paths:
+
+- Codex
+- Claude Code
+- Gemini CLI
+
+The current supported server target is documented in full in [SUPPORTED_ENVIRONMENTS.md](./SUPPORTED_ENVIRONMENTS.md). The short version is:
+
+- Ubuntu 22.04+
+- `systemd`
+- Node.js 22+ with `npm`
+- at least 2048 MB RAM
+- at least 4 GiB free disk across `/`, `/var`, `/opt`
+- SSH access
+- founder browser access after bootstrap
+
+Local execution inside ChipOS is real. Official first-time local installation for non-technical operators is not yet the supported public path.
+
+## Release Notes
+
+- [CHANGELOG.md](./CHANGELOG.md)
+
+## Open Source
+
+ChipOS is open source under Apache 2.0.
+
+- [LICENSE](./LICENSE)
+- [CONTRIBUTING.md](./CONTRIBUTING.md)
+- [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)
+- [SECURITY.md](./SECURITY.md)
+- [MAINTAINERS.md](./MAINTAINERS.md)
+
+## Transitional Command Surface
+
+The repo is moving from installer-first language toward bootstrap and repair language.
+
+Current transitional commands:
+
+- `npm run bootstrap`
+- `npm run doctor`
+- `npm run repair`
 - `npm run check`
 - `npm run build`
 - `npm run demo`
-- `npm run installer:plan -- --example`
-- `npm run installer:plan -- --config ./installer.json`
-- `npm run installer:plan -- --config ./installer.json --run`
-- `npm run installer:plan -- --config ./installer.json --run --transport ssh`
-- `npm run installer:plan -- --config ./installer.json --resume`
-- `npm run installer:plan -- --config ./installer.json --report-json`
-- `npm run installer:serve`
 - `npm run start`
-- `npm run test`
 
-Development scripts explicitly enable a local bootstrap key for convenience.
-Production deployments should set `CHIPOS_BOOTSTRAP_API_KEY` and should not rely on development bootstrap.
+Older installer-era scripts still exist in `package.json` as transitional maintainer tooling, but they should not be treated as the public founder path or the long-term ChipOS product story.
 
-`npm run installer:plan` is the local deterministic bootstrap installer skeleton for the two-phase ChipOS install model. It can now:
+## Development Note
 
-- validate founder bootstrap input
-- build the 0%-75% bootstrap step plan
-- dry-run deterministic bootstrap execution hooks
-- run the deterministic bootstrap plan through an SSH transport skeleton
-- persist checkpoint state for resume across local installer restarts
-- attach checkpoint guidance so failed bootstrap runs explain what to fix before resume
-- render a founder-readable bootstrap report for CLI or future installer UI use
-- expose structured report JSON envelopes for future visual installer work
-- expose a local HTTP installer surface on `127.0.0.1` for future GUI work
-
-Installer JSON output now has two modes:
-
-- `--json` keeps the raw snapshot/checkpoint shape
-- `--report-json` returns a structured `{ snapshot|checkpoint, report }` envelope that a GUI installer can render directly
-
-`npm run installer:serve` starts the local bootstrap installer HTTP surface. It currently exposes:
-
-- `GET /`
-- `GET /app.js`
-- `GET /app.css`
-- `GET /health`
-- `GET /installer/example`
-- `GET /installer/checkpoint?stateFile=...`
-- `POST /installer/plan`
-- `POST /installer/run`
-- `POST /installer/resume`
-- `POST /installer/handoff/check`
-- `POST /installer/handoff/session`
-- `GET /installer/handoff/status?confirmationToken=...`
-- `POST /installer/handoff/confirm`
-
-It binds to `127.0.0.1:4330` by default and is meant for local installer GUI work, not shared deployment. The root shell now provides a minimal visual installer that talks to the same local JSON endpoints for plan, run, resume, checkpoint inspection, and live handoff checks.
-When bootstrap reaches founder handoff, the local installer shell can open the live ChipOS app directly, prepare a one-time owner session bridge with a cryptographically random time-bound confirmation token (and reject near-expired upstream handoff tokens), confirm that the first live founder session really landed in the app, and then shift into a clean “ChipOS is live” completion state with the latest background-expansion progress, ETA, and founder-chat readiness mirrored from the live app. Handoff confirmations are also bound to the original company/workspace, must include explicit company/workspace context, are limited to loopback installer origins, and become immutable after first success so cross-route token replay or late overwrite attempts fail closed.
-`/installer/resume` now fails fast with `404` when no checkpoint exists (instead of silently starting from scratch), and handoff endpoints now reject non-http(s) URLs plus credentialed `browserHandoffUrl` values with explicit `400` errors.
-Installer `stateFile` inputs are now constrained to the installer runtime-state root, so HTTP endpoints cannot read/write arbitrary filesystem paths.
-Relative `stateFile` inputs now resolve inside the installer runtime-state root by default (while traversal outside that root is still rejected).
-Installer HTTP now rejects excessively long `stateFile` values with explicit `400` validation errors.
-When `stateFile` validation fails, error messages now avoid echoing absolute runtime-state root paths.
-The local installer HTTP API no longer sends permissive wildcard CORS headers; same-origin installer shell usage remains unchanged.
-`/installer/resume` now also rejects installer identity/config mismatches against the saved checkpoint with `409` and explicit mismatch fields.
-Installer HTTP now bounds `maxSteps` per request (`<= 100`) and rejects oversized values with explicit `400` validation errors.
-Installer HTTP now returns explicit `400` for invalid JSON and `413` for oversized request bodies, without dropping the connection.
-Installer CLI now also validates `--max-steps` with the same safe upper bound (`<= 100`) and fails fast on invalid values.
-Installer CLI now validates `--transport` strictly and rejects unknown values instead of silently falling back.
-Installer CLI now reports invalid installer-config JSON with clean founder-readable errors instead of runtime stack traces.
-Installer API responses now redact absolute `stateFilePath` values by default and return runtime-state-relative paths; set `CHIPOS_INSTALLER_EXPOSE_STATEFILE_PATHS=1` only when local diagnostics need the raw absolute path.
-
-The SSH transport is still intentionally narrow:
-
-- deterministic shell commands execute over password-based SSH
-- remote prerequisite checks now fail early with founder-readable gates (Ubuntu 22.04+, disk floor, memory floor, Node.js 22+)
-- Ubuntu compatibility detection now uses a POSIX-compatible `/etc/os-release` probe command for better cross-shell reliability
-- Ubuntu compatibility parsing now tolerates leading SSH/banner noise and extracts the first valid distro/version line
-- successful prerequisite steps now fail closed when output is unparseable, instead of silently passing ambiguous results
-- disk-capacity validation now requires explicit coverage of all required mount points (`/`, `/var`, `/opt`) before passing
-- checkpoint guidance now gives parse-specific recovery actions (for `/etc/os-release`, `df -Pk`, `free -m`, and `node --version` formatting)
-- disk mount-point mismatches now return mount-point-specific resume guidance (not generic “free more disk” advice)
-- installer now preflights local `rsync` and `curl` tool availability with founder-blocking guidance before running affected steps
-- missing local OpenSSH client (`ssh`) now returns explicit founder guidance instead of generic SSH bootstrap failure text
-- missing `systemctl` during service-hosting validation now returns explicit founder guidance (instead of generic bootstrap failure text)
-- browser reachability health-check failures now stay resumable (`founder_blocking`) with explicit endpoint-level recovery guidance
-- unknown SSH reachability failures now default to founder-blocking recovery (instead of fatal restart recommendations)
-- bootstrap HTTP hook `409` responses now classify as founder-blocking (resume-after-fix) instead of fatal restart paths
-- checkpoint resume guidance now includes targeted founder actions for owner/engine bootstrap HTTP hook failures (instead of generic blocker text)
-- owner, engine, and basic-task bootstrap hooks now bridge through existing ChipOS HTTP APIs
-- unsupported future bootstrap hooks still fail cleanly as founder-blocking stops
-- failure classification distinguishes transient, founder-blocking, and fatal paths
-
-The final 25% remains reserved for post-login background expansion inside ChipOS.
-
-## API
-
-The development server exposes:
-
-- `GET /`
-- `GET /app.js`
-- `GET /app.css`
-- `GET /health`
-- `GET /auth/whoami`
-- `GET /registry`
-- `GET /companies/:companyId/chat/bootstrap`
-- `GET /companies/:companyId/tasks`
-- `GET /companies/:companyId/policy`
-- `PUT /companies/:companyId/policy`
-- `GET /memory/:companyId`
-- `POST /memory/:companyId`
-- `POST /tasks`
-- `GET /tasks/:taskId`
-
-## Enterprise Direction
-
-ChipOS is being built to support:
-
-- cloud execution for lower-sensitivity US-style deployments
-- regional execution for EU-style region locking
-- sovereign local execution for Vietnam and other high-sovereignty customers
-- provider-neutral execution so OpenAI, Claude, Kimi, and local models can sit behind one kernel
-
-## Separation Rule
-
-ChipOS owns:
-
-- law
-- routing
-- retrieval planning
-- memory activation
-- lane choice
-- execution contracts
-- promotion and learning
-
-Richer interfaces such as Nessha can still own:
-
-- chat UI
-- workspace UI
-- inboxes
-- settings
-- visual task centers
-- human product flows
+Development scripts may enable a local bootstrap key for convenience. Production deployments should set `CHIPOS_BOOTSTRAP_API_KEY` and should not rely on development bootstrap behavior.

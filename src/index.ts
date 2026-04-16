@@ -22,6 +22,7 @@ export * from "./instance-state.js";
 export * from "./kernel.js";
 export * from "./memory.js";
 export * from "./onboarding.js";
+export * from "./openclaw-skill-importer.js";
 export * from "./owner-auth-state.js";
 export * from "./policy.js";
 export * from "./providers.js";

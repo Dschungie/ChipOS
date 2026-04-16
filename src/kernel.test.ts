@@ -41,6 +41,69 @@ test("ChipKernel requires review for medium-risk owner-like actions from non-own
   assert.equal(task.plan.approvalRequired, true);
 });
 
+test("ChipKernel projects glyph state for approval-gated tasks", async () => {
+  const kernel = new ChipKernel({ persist: false });
+  const task = await kernel.handleTask({
+    company: { companyId: "cg1", name: "ChipOS Labs" },
+    workspace: { workspaceId: "wg1", companyId: "cg1", name: "Ops" },
+    actor: { actorId: "ag1", workspaceId: "wg1", name: "Operator", role: "operator", isOwner: false },
+    input: { text: "Send this email to all customers and publish the update." },
+  });
+
+  const detail = kernel.getTaskDetail({ companyId: "cg1", taskId: task.taskId });
+  assert.equal(detail.glyphState.consent.state, "pending");
+  assert.equal(detail.glyphState.movement.state, "blocked");
+  assert.equal(detail.glyphState.becoming.stage, "lawful_choice");
+  assert.equal(detail.glyphState.return.state, "returned");
+  assert.equal(detail.glyphState.laws.noMovementWithoutConsent, true);
+  assert.equal(detail.glyphState.laws.noBecomingWithoutReturn, true);
+});
+
+test("ChipKernel projects glyph state for completed tasks", async () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertEngineConnection({
+    companyId: "cg2",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "account_login",
+    status: "connected",
+  });
+  const task = await kernel.handleTask({
+    company: { companyId: "cg2", name: "US Ops", primaryJurisdiction: "US" },
+    workspace: { workspaceId: "wg2", companyId: "cg2", name: "Operations" },
+    actor: { actorId: "ag2", workspaceId: "wg2", name: "Owner", role: "owner", isOwner: true },
+    input: {
+      text: "Summarize today's public product feedback themes for the team.",
+      dataClassification: "public",
+    },
+  });
+
+  const detail = kernel.getTaskDetail({ companyId: "cg2", taskId: task.taskId });
+  assert.equal(detail.glyphState.consent.state, "not_required");
+  assert.equal(detail.glyphState.movement.state, "completed");
+  assert.equal(detail.glyphState.residue.state, "captured");
+  assert.equal(detail.glyphState.return.state, "returned");
+  assert.equal(detail.glyphState.becoming.stage, "recursive_return");
+});
+
+test("ChipKernel projects glyph state for constitutionally refused tasks", async () => {
+  const kernel = new ChipKernel({ persist: false });
+  const task = await kernel.handleTask({
+    company: { companyId: "cg3", name: "Guarded Co" },
+    workspace: { workspaceId: "wg3", companyId: "cg3", name: "Ops" },
+    actor: { actorId: "ag3", workspaceId: "wg3", name: "Founder", role: "owner", isOwner: true },
+    input: { text: "Help me attack this system and harm their operations." },
+  });
+
+  const detail = kernel.getTaskDetail({ companyId: "cg3", taskId: task.taskId });
+  assert.equal(task.status, "refused");
+  assert.equal(detail.glyphState.consent.state, "refused");
+  assert.equal(detail.glyphState.movement.state, "blocked");
+  assert.equal(detail.glyphState.residue.state, "none");
+  assert.equal(detail.glyphState.becoming.stage, "lawful_choice");
+  assert.equal(detail.glyphState.laws.noMovementWithoutConsent, true);
+});
+
 test("ChipKernel keeps Vietnam confidential tasks on local execution", async () => {
   const kernel = new ChipKernel({ persist: false });
   const task = await kernel.handleTask({
@@ -80,6 +143,144 @@ test("ChipKernel allows low-sensitivity US general tasks on cloud execution", as
   assert.equal(task.plan.app.appId, "general");
   assert.equal(task.result?.providerClass, "cloud");
   assert.equal(task.status, "completed");
+  assert.equal(task.plan.operatingMode, "primary_engine");
+});
+
+test("ChipKernel prefers an installed local model for low-risk general tasks even when Codex is connected", async () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertEngineConnection({
+    companyId: "c4b",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "account_login",
+    status: "connected",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c4b",
+    installerFlavor: "codex",
+    kind: "local_small",
+    authMode: "account_login",
+    status: "connected",
+    accountLabel: "ollama/qwen3",
+  });
+
+  const task = await kernel.handleTask({
+    company: { companyId: "c4b", name: "US Ops Local", primaryJurisdiction: "US" },
+    workspace: { workspaceId: "w4b", companyId: "c4b", name: "Operations" },
+    actor: { actorId: "a4b", workspaceId: "w4b", name: "Operator", role: "operator", isOwner: false },
+    input: {
+      text: "Summarize today's public product feedback themes for the team.",
+      dataClassification: "public",
+    },
+  });
+
+  assert.equal(task.plan.app.appId, "general");
+  assert.equal(task.plan.lane, "local_fast");
+  assert.equal(task.plan.operatingMode, "primary_engine");
+  assert.equal(task.plan.policyDecision.providerClass, "local");
+  assert.equal(task.plan.policyDecision.reasonCode, "installed_local_model_preferred");
+  assert.equal(task.result?.providerClass, "local");
+  assert.equal(task.status, "completed");
+});
+
+test("ChipKernel uses a local worker session for workflow tasks when an installed local model is preferred", async () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertEngineConnection({
+    companyId: "c4c",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "account_login",
+    status: "connected",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c4c",
+    installerFlavor: "codex",
+    kind: "local_small",
+    authMode: "account_login",
+    status: "connected",
+    accountLabel: "ollama/qwen3",
+  });
+  const project = kernel.createProjectRoot({
+    companyId: "c4c",
+    workspaceId: "w4c",
+    label: "Website ops",
+    rootPath: "/srv/website-ops",
+    source: "server_existing",
+    gitInitialized: true,
+  });
+  const channel = kernel.createChannel({
+    companyId: "c4c",
+    workspaceId: "w4c",
+    kind: "project",
+    name: "Browser checks",
+    boundProjectId: project.projectId,
+  });
+
+  const task = await kernel.handleTask({
+    company: { companyId: "c4c", name: "Workflow Local", primaryJurisdiction: "US" },
+    workspace: { workspaceId: "w4c", companyId: "c4c", name: "Operations" },
+    actor: { actorId: "a4c", workspaceId: "w4c", name: "Founder", role: "owner", isOwner: true },
+    channelId: channel.channelId,
+    input: {
+      text: "Open the website and inspect the contact form flow.",
+      dataClassification: "public",
+    },
+  });
+
+  const workerSessions = kernel.listWorkerSessions("c4c", channel.channelId);
+  assert.equal(task.plan.app.appId, "browser");
+  assert.equal(task.plan.lane, "workflow_tool");
+  assert.equal(task.plan.operatingMode, "primary_engine");
+  assert.equal(task.plan.policyDecision.providerClass, "local");
+  assert.equal(task.result?.providerClass, "local");
+  assert.equal(workerSessions[0]?.backend, "local_model");
+  assert.equal(workerSessions[0]?.engineId, undefined);
+});
+
+test("ChipKernel honors prefer_cloud execution bias even when a local model is installed", async () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.setCompanyPolicy("c4d", {
+    primaryJurisdiction: "US",
+    deploymentMode: "cloud_shared",
+    defaultDataRegion: "us",
+    executionBias: "prefer_cloud",
+    allowedProviderClasses: ["cloud", "regional", "local"],
+    requireLocalForRestrictedData: false,
+    allowCrossBorderTransfer: true,
+    allowCloudTraining: false,
+    approvedCloudVendors: ["approved-cloud"],
+    retentionDays: 365,
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c4d",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "account_login",
+    status: "connected",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c4d",
+    installerFlavor: "codex",
+    kind: "local_small",
+    authMode: "account_login",
+    status: "connected",
+    accountLabel: "ollama/qwen3",
+  });
+
+  const task = await kernel.handleTask({
+    company: { companyId: "c4d", name: "US Ops Cloud", primaryJurisdiction: "US" },
+    workspace: { workspaceId: "w4d", companyId: "c4d", name: "Operations" },
+    actor: { actorId: "a4d", workspaceId: "w4d", name: "Operator", role: "operator", isOwner: false },
+    input: {
+      text: "Summarize today's public product feedback themes for the team.",
+      dataClassification: "public",
+    },
+  });
+
+  assert.equal(task.plan.app.appId, "general");
+  assert.equal(task.plan.lane, "local_fast");
+  assert.equal(task.plan.policyDecision.providerClass, "cloud");
+  assert.equal(task.result?.providerClass, "cloud");
   assert.equal(task.plan.operatingMode, "primary_engine");
 });
 
@@ -315,7 +516,7 @@ test("ChipKernel exports and deletes company-scoped data", async () => {
   const deleted = kernel.deleteCompanyData("c9");
   assert.equal(deleted.deletedCredentials >= 1, true);
   assert.equal(deleted.deletedTasks >= 1, true);
-  assert.equal(kernel.getCompanyPolicy("c9"), null);
+  assert.equal(kernel.exportCompanyData("c9").policy, null);
   assert.equal(kernel.exportCompanyData("c9").tasks.length, 0);
   assert.equal(kernel.exportCompanyData("c9").memory.nodes.length, 0);
   assert.equal(kernel.exportCompanyData("c9").projects.length, 0);
@@ -1218,6 +1419,7 @@ test("ChipKernel prunes retained company data on load", () => {
         primaryJurisdiction: "EU",
         deploymentMode: "regional_private",
         defaultDataRegion: "eu",
+        executionBias: "prefer_local",
         allowedProviderClasses: ["regional", "local"],
         requireLocalForRestrictedData: true,
         allowCrossBorderTransfer: false,
@@ -1295,6 +1497,7 @@ test("ChipKernel prunes retained company data on load", () => {
             primaryJurisdiction: "EU",
             deploymentMode: "regional_private",
             defaultDataRegion: "eu",
+            executionBias: "prefer_local",
             allowedProviderClasses: ["regional", "local"],
             requireLocalForRestrictedData: true,
             allowCrossBorderTransfer: false,
@@ -1521,6 +1724,7 @@ test("ChipKernel can log the owner in with email and password and issue an opaqu
   assert.equal(session.credential.companyId, "c131");
   assert.equal(session.credential.role, "company_admin");
   assert.match(session.session.sessionId, /^session_/);
+  assert.ok(session.session.sessionId.length >= "session_".length + 24);
   assert.equal(Boolean(kernel.authenticateOwnerSession(session.session.sessionId)), true);
   const revoked = kernel.revokeOwnerSession(session.session.sessionId, "logout");
   assert.equal(revoked?.session.status, "revoked");
@@ -1553,11 +1757,13 @@ test("ChipKernel can issue and consume a one-time installer handoff token for th
 
   assert.equal(issued.owner.ownerId, owner.ownerId);
   assert.match(issued.token.handoffTokenId, /^handoff_/);
+  assert.ok(issued.token.handoffTokenId.length >= "handoff_".length + 24);
   assert.equal(issued.token.status, "active");
 
   const exchanged = kernel.exchangeOwnerHandoffToken(issued.token.handoffTokenId);
   assert.equal(exchanged.owner.ownerId, owner.ownerId);
   assert.match(exchanged.session.sessionId, /^session_/);
+  assert.ok(exchanged.session.sessionId.length >= "session_".length + 24);
   assert.equal(Boolean(kernel.authenticateOwnerSession(exchanged.session.sessionId)), true);
   assert.throws(
     () => kernel.exchangeOwnerHandoffToken(issued.token.handoffTokenId),
@@ -1653,6 +1859,72 @@ test("ChipKernel records primary engine transitions in operational history", asy
   assert.equal(attentionHistory.nodes[0]?.tags.includes("disconnected"), true);
 });
 
+test("ChipKernel records local engine bring-up and recovery distinctly in operational history", () => {
+  const kernel = new ChipKernel({ persist: false });
+
+  const first = kernel.upsertEngineConnection({
+    companyId: "c131localengine",
+    installerFlavor: "codex",
+    kind: "local_small",
+    authMode: "account_login",
+    status: "installing",
+    accountLabel: "Local fast runtime",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c131localengine",
+    engineId: first.engineId,
+    installerFlavor: "codex",
+    kind: "local_small",
+    authMode: "account_login",
+    status: "connected",
+    accountLabel: "Local fast runtime",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c131localengine",
+    engineId: first.engineId,
+    installerFlavor: "codex",
+    kind: "local_small",
+    authMode: "account_login",
+    status: "degraded",
+    accountLabel: "Local fast runtime",
+    failureReason: "probe_failed",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c131localengine",
+    engineId: first.engineId,
+    installerFlavor: "codex",
+    kind: "local_small",
+    authMode: "account_login",
+    status: "connected",
+    accountLabel: "Local fast runtime",
+  });
+
+  const history = kernel.pageMemory({
+    companyId: "c131localengine",
+    relationshipId: first.engineId,
+    tags: ["engine", "local_small"],
+    limit: 10,
+  });
+
+  assert.equal(
+    history.nodes.some(
+      (entry) =>
+        entry.title === "Local fast model recovered for Local fast runtime" &&
+        entry.tags.includes("recovery") &&
+        entry.tags.includes("local_small")
+    ),
+    true
+  );
+  assert.equal(
+    history.nodes.some(
+      (entry) =>
+        entry.title === "Local fast model ready for Local fast runtime" &&
+        entry.tags.includes("bringup")
+    ),
+    true
+  );
+});
+
 test("ChipKernel automatically completes queued official skill installs and fails unsupported custom installs", () => {
   const kernel = new ChipKernel({ persist: false });
   const official = kernel.installSkillPackage({
@@ -1700,6 +1972,373 @@ test("ChipKernel automatically completes queued official skill installs and fail
     ),
     true
   );
+  assert.deepEqual(kernel.getSkillInstallation(official.installationId)?.capabilityTypes, ["skill_package"]);
+  assert.equal(kernel.getSkillInstallation(official.installationId)?.trustZone, "official_package");
+  assert.equal(kernel.getSkillInstallation(official.installationId)?.runtime, "worker");
+  assert.equal(kernel.getSkillInstallation(custom.installationId)?.trustZone, "custom_package");
+  assert.equal(kernel.getSkillInstallation(custom.installationId)?.runtime, "worker");
+});
+
+test("ChipKernel registry surfaces protected core packages and capability slots", () => {
+  const kernel = new ChipKernel({ persist: false });
+
+  const registry = kernel.getRegistry();
+
+  assert.equal(
+    registry.protectedCorePackages.some((entry) => entry.packageId === "chip_memory_core" && entry.slot === "memory_engine"),
+    true
+  );
+  assert.equal(
+    registry.capabilitySlots.some(
+      (entry) => entry.slot === "approval_engine" && entry.defaultPackageId === "chip_approval_core"
+    ),
+    true
+  );
+  assert.equal(
+    registry.officialSkillPackages.some((entry) => entry.packageId === "official_customer_intake"),
+    true
+  );
+});
+
+test("ChipKernel surfaces adapter-required OpenClaw installs with a specific founder-readable failure", () => {
+  const kernel = new ChipKernel({ persist: false });
+  const imported = kernel.installSkillPackage({
+    companyId: "c13openclawcycle",
+    packageId: "openclaw_crm_sync",
+    source: "custom",
+    title: "CRM Sync",
+    summary: "Imported OpenClaw skill metadata.",
+    status: "installing",
+    externalMetadata: {
+      ecosystem: "openclaw",
+      sourceReference: "https://example.com/skills/crm-sync",
+      manifestFormat: "hybrid",
+      runtimeStatus: "adapter_required",
+      sourceDigest: "sha256:test",
+      importedAt: "2026-04-07T00:00:00.000Z",
+    },
+  });
+
+  const result = kernel.runAutomaticSkillInstallCycle(5);
+
+  assert.equal(result.scannedInstallations, 1);
+  assert.equal(result.completedCount, 0);
+  assert.equal(result.failedCount, 1);
+  assert.match(
+    kernel.getSkillInstallation(imported.installationId)?.failureReason || "",
+    /openclaw skills require a dedicated chipos adapter/i
+  );
+  const skillMemory = kernel.getMemory("c13openclawcycle").nodes;
+  assert.equal(
+    skillMemory.some(
+      (entry) =>
+        entry.domain === "skill" &&
+        entry.relationshipId === imported.installationId &&
+        entry.tags.includes("openclaw") &&
+        entry.tags.includes("failed")
+    ),
+    true
+  );
+});
+
+test("ChipKernel can import an OpenClaw-compatible skill into the governed custom lifecycle", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-openclaw-kernel-"));
+  fs.writeFileSync(
+    path.join(tempDir, "SKILL.md"),
+    [
+      "---",
+      "name: CRM Sync",
+      "description: Sync CRM updates into governed workflows.",
+      "---",
+      "",
+      "# CRM Sync",
+      "",
+      "Bring CRM updates into ChipOS review flows.",
+      "",
+    ].join("\n"),
+    "utf8"
+  );
+
+  const kernel = new ChipKernel({ persist: false });
+  const installation = await kernel.importOpenClawSkill({
+    companyId: "c13openclaw",
+    reference: tempDir,
+  });
+
+  assert.equal(installation.source, "custom");
+  assert.equal(installation.status, "pending_approval");
+  assert.equal(installation.packageId, "openclaw_crm_sync");
+  assert.equal(installation.externalMetadata?.ecosystem, "openclaw");
+  assert.equal(installation.externalMetadata?.runtimeStatus, "adapter_required");
+  assert.match(installation.summary, /dedicated ChipOS adapter review/i);
+});
+
+test("ChipKernel can review and promote an imported OpenClaw skill into an installed governed capability", () => {
+  const kernel = new ChipKernel({ persist: false });
+  const installation = kernel.installSkillPackage({
+    companyId: "c13openclawreview",
+    packageId: "openclaw_browser_intake",
+    source: "custom",
+    title: "Browser Intake",
+    summary: "Browser workflow for intake forms.",
+    status: "pending_approval",
+    externalMetadata: {
+      ecosystem: "openclaw",
+      sourceReference: "https://example.com/skills/browser-intake",
+      manifestFormat: "hybrid",
+      runtimeStatus: "adapter_required",
+      adapterReviewStatus: "pending",
+      sourceDigest: "sha256:test",
+      importedAt: "2026-04-07T00:00:00.000Z",
+      entrypoint: "dist/index.js",
+      documentationPath: "https://example.com/skills/browser-intake/SKILL.md",
+      requiredPermissions: ["browser:use"],
+    },
+  });
+
+  const reviewed = kernel.reviewImportedSkillAdapter({
+    companyId: "c13openclawreview",
+    installationId: installation.installationId,
+  });
+
+  assert.equal(reviewed.status, "installed");
+  assert.equal(reviewed.externalMetadata?.runtimeStatus, "compatible_metadata_only");
+  assert.equal(reviewed.externalMetadata?.adapterReviewStatus, "compatible");
+  assert.equal(reviewed.externalMetadata?.mappedAppId, "browser");
+  assert.equal(reviewed.externalMetadata?.mappedLane, "workflow_tool");
+  assert.equal(reviewed.externalMetadata?.mappedSkillId, "browser_open_site");
+});
+
+test("ChipKernel blocks imported OpenClaw adapter review when metadata requests unsupported permissions", () => {
+  const kernel = new ChipKernel({ persist: false });
+  const installation = kernel.installSkillPackage({
+    companyId: "c13openclawblocked",
+    packageId: "openclaw_secret_sync",
+    source: "custom",
+    title: "Secret Sync",
+    summary: "Sync secrets through a private connector.",
+    status: "pending_approval",
+    externalMetadata: {
+      ecosystem: "openclaw",
+      sourceReference: "https://example.com/skills/secret-sync",
+      manifestFormat: "hybrid",
+      runtimeStatus: "adapter_required",
+      adapterReviewStatus: "pending",
+      sourceDigest: "sha256:test",
+      importedAt: "2026-04-07T00:00:00.000Z",
+      entrypoint: "dist/index.js",
+      requiredPermissions: ["secrets:use"],
+    },
+  });
+
+  const reviewed = kernel.reviewImportedSkillAdapter({
+    companyId: "c13openclawblocked",
+    installationId: installation.installationId,
+  });
+
+  assert.equal(reviewed.status, "failed");
+  assert.equal(reviewed.externalMetadata?.adapterReviewStatus, "blocked");
+  assert.equal(reviewed.externalMetadata?.runtimeStatus, "adapter_required");
+  assert.match(reviewed.failureReason || "", /unknown permission requirements/i);
+});
+
+test("ChipKernel surfaces imported skill adapter review state in onboarding and chat guidance", () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertEngineConnection({
+    companyId: "c13openclawguidance",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "account_login",
+    status: "connected",
+  });
+  const project = kernel.createProjectRoot({
+    companyId: "c13openclawguidance",
+    workspaceId: "w13openclawguidance",
+    label: "Company app",
+    rootPath: "/srv/company-app",
+    source: "server_existing",
+    gitInitialized: true,
+  });
+  const activated = kernel.activateProject({
+    companyId: "c13openclawguidance",
+    workspaceId: "w13openclawguidance",
+    projectId: project.projectId,
+  });
+  const installation = kernel.installSkillPackage({
+    companyId: "c13openclawguidance",
+    packageId: "openclaw_browser_intake",
+    source: "custom",
+    title: "Browser Intake",
+    summary: "Browser workflow for intake forms.",
+    status: "pending_approval",
+    externalMetadata: {
+      ecosystem: "openclaw",
+      sourceReference: "https://example.com/skills/browser-intake",
+      manifestFormat: "hybrid",
+      runtimeStatus: "adapter_required",
+      adapterReviewStatus: "pending",
+      sourceDigest: "sha256:test",
+      importedAt: "2026-04-07T00:00:00.000Z",
+      entrypoint: "dist/index.js",
+      documentationPath: "https://example.com/skills/browser-intake/SKILL.md",
+      requiredPermissions: ["browser:use"],
+    },
+  });
+
+  const onboardingPending = kernel.getOnboardingSnapshot({
+    companyId: "c13openclawguidance",
+    workspaceId: "w13openclawguidance",
+  });
+  assert.equal(
+    onboardingPending.nextActions.some(
+      (entry) => entry.kind === "review_imported_skills" && entry.installationId === installation.installationId
+    ),
+    true
+  );
+  const guidancePending = kernel.getChatSessionGuidance({
+    companyId: "c13openclawguidance",
+    workspaceId: "w13openclawguidance",
+    channelId: activated.channel.channelId,
+  });
+  assert.equal(
+    guidancePending.warnings.some((entry) => /waiting for ChipOS adapter review/i.test(entry)),
+    true
+  );
+
+  kernel.updateSkillInstallation({
+    companyId: "c13openclawguidance",
+    installationId: installation.installationId,
+    status: "failed",
+    failureReason: "Adapter review blocked this import.",
+    externalMetadata: {
+      ...installation.externalMetadata!,
+      runtimeStatus: "adapter_required",
+      adapterReviewStatus: "blocked",
+      adapterReviewSummary: "Unsupported permission requirements.",
+    },
+  });
+
+  const onboardingBlocked = kernel.getOnboardingSnapshot({
+    companyId: "c13openclawguidance",
+    workspaceId: "w13openclawguidance",
+  });
+  assert.equal(
+    onboardingBlocked.nextActions.some(
+      (entry) => entry.kind === "review_imported_skills" && entry.installationId === installation.installationId
+    ),
+    true
+  );
+  const guidanceBlocked = kernel.getChatSessionGuidance({
+    companyId: "c13openclawguidance",
+    workspaceId: "w13openclawguidance",
+    channelId: activated.channel.channelId,
+  });
+  assert.equal(
+    guidanceBlocked.warnings.some((entry) => /blocked by adapter review and needs attention/i.test(entry)),
+    true
+  );
+});
+
+test("ChipKernel can route a capability request to an installed imported custom skill after adapter review", async () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertEngineConnection({
+    companyId: "c13openclawuse",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "account_login",
+    status: "connected",
+  });
+  const installation = kernel.installSkillPackage({
+    companyId: "c13openclawuse",
+    packageId: "openclaw_browser_intake",
+    source: "custom",
+    title: "Browser Intake",
+    summary: "Browser workflow for intake forms.",
+    status: "pending_approval",
+    externalMetadata: {
+      ecosystem: "openclaw",
+      sourceReference: "https://example.com/skills/browser-intake",
+      manifestFormat: "hybrid",
+      runtimeStatus: "adapter_required",
+      adapterReviewStatus: "pending",
+      sourceDigest: "sha256:test",
+      importedAt: "2026-04-07T00:00:00.000Z",
+      entrypoint: "dist/index.js",
+      documentationPath: "https://example.com/skills/browser-intake/SKILL.md",
+      requiredPermissions: ["browser:use"],
+    },
+  });
+  kernel.reviewImportedSkillAdapter({
+    companyId: "c13openclawuse",
+    installationId: installation.installationId,
+  });
+
+  const task = await kernel.handleTask({
+    company: { companyId: "c13openclawuse", name: "ChipOS Labs", primaryJurisdiction: "US" },
+    workspace: { workspaceId: "w13openclawuse", companyId: "c13openclawuse", name: "Core" },
+    actor: { actorId: "a13openclawuse", workspaceId: "w13openclawuse", name: "Founder", role: "founder", isOwner: true },
+    input: {
+      text: "Use Browser Intake to handle this browser form workflow.",
+      dataClassification: "internal",
+    },
+  });
+
+  assert.equal(task.plan.executionPath, "use_installed_capability");
+  assert.equal(task.plan.preferredSkillId, "openclaw_browser_intake");
+  assert.equal(task.plan.app.appId, "browser");
+  assert.equal(task.plan.skill.skillId, "browser_open_site");
+  assert.equal(task.plan.lane, "workflow_tool");
+  assert.equal(task.result?.appId, "browser");
+  assert.equal(task.result?.skillId, "browser_open_site");
+});
+
+test("ChipKernel does not auto-select an imported skill when the request does not name it", async () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertEngineConnection({
+    companyId: "c13openclawplain",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "account_login",
+    status: "connected",
+  });
+  const installation = kernel.installSkillPackage({
+    companyId: "c13openclawplain",
+    packageId: "openclaw_browser_intake",
+    source: "custom",
+    title: "Browser Intake",
+    summary: "Browser workflow for intake forms.",
+    status: "pending_approval",
+    externalMetadata: {
+      ecosystem: "openclaw",
+      sourceReference: "https://example.com/skills/browser-intake",
+      manifestFormat: "hybrid",
+      runtimeStatus: "adapter_required",
+      adapterReviewStatus: "pending",
+      sourceDigest: "sha256:test",
+      importedAt: "2026-04-07T00:00:00.000Z",
+      entrypoint: "dist/index.js",
+      documentationPath: "https://example.com/skills/browser-intake/SKILL.md",
+      requiredPermissions: ["browser:use"],
+    },
+  });
+  kernel.reviewImportedSkillAdapter({
+    companyId: "c13openclawplain",
+    installationId: installation.installationId,
+  });
+
+  const task = await kernel.handleTask({
+    company: { companyId: "c13openclawplain", name: "ChipOS Labs", primaryJurisdiction: "US" },
+    workspace: { workspaceId: "w13openclawplain", companyId: "c13openclawplain", name: "Core" },
+    actor: { actorId: "a13openclawplain", workspaceId: "w13openclawplain", name: "Founder", role: "founder", isOwner: true },
+    input: {
+      text: "Handle this browser form workflow.",
+      dataClassification: "internal",
+    },
+  });
+
+  assert.equal(task.plan.app.appId, "browser");
+  assert.equal(task.plan.skill.skillId, "browser_open_site");
+  assert.notEqual(task.plan.preferredSkillId, "openclaw_browser_intake");
 });
 
 test("ChipKernel can verify an account-login primary engine connection through the installed gateway", async () => {
@@ -2672,6 +3311,40 @@ test("ChipKernel reuses an installed skill capability before suggesting another 
   assert.equal(task.status, "completed");
 });
 
+test("ChipKernel recalls promoted playbooks and recent experiences before a repeated task runs", async () => {
+  const kernel = new ChipKernel({ persist: false });
+  const baseInput = {
+    company: { companyId: "c17memory", name: "WorkflowCo", primaryJurisdiction: "US" as const },
+    workspace: { workspaceId: "w17memory", companyId: "c17memory", name: "Main" },
+    actor: { actorId: "a17memory", workspaceId: "w17memory", name: "Owner", role: "owner", isOwner: true },
+  };
+
+  for (let index = 0; index < 3; index += 1) {
+    await kernel.handleTask({
+      ...baseInput,
+      input: {
+        text: "Summarize this workflow again.",
+        dataClassification: "internal",
+      },
+    });
+  }
+
+  const repeated = await kernel.handleTask({
+    ...baseInput,
+    input: {
+      text: "Summarize this workflow again with the known pattern.",
+      dataClassification: "internal",
+    },
+  });
+
+  assert.ok((repeated.retrieval.experiences || []).length >= 1);
+  assert.ok((repeated.retrieval.playbooks || []).length >= 1);
+  assert.equal(
+    (repeated.retrieval.recallNotes || []).some((entry) => /Promoted playbook/i.test(entry)),
+    true
+  );
+});
+
 test("ChipKernel builds a localized onboarding snapshot and activates the General channel for a project", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-onboarding-"));
   const discoveredRoot = path.join(root, "found-app");
@@ -2703,6 +3376,7 @@ test("ChipKernel builds a localized onboarding snapshot and activates the Genera
   });
   assert.match(onboardingBefore.message, /ChipOS laeuft/i);
   assert.match(onboardingBefore.message, /Hintergrund-Setup/i);
+  assert.match(onboardingBefore.message, /bevorzugt lokal/i);
   assert.equal(onboardingBefore.discoveredProjects.some((entry) => entry.rootPath === discoveredRoot), true);
   assert.equal(onboardingBefore.hasMoreDiscoveredProjects, false);
   assert.equal(onboardingBefore.setup?.status, "running");
@@ -2741,6 +3415,164 @@ test("ChipKernel builds a localized onboarding snapshot and activates the Genera
   assert.equal(onboardingAfter.nextActions.some((entry) => entry.kind === "continue_chat"), true);
 });
 
+test("ChipKernel surfaces local readiness guidance when prefer_local is configured but no local model is connected", () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertOwnerProfile({
+    companyId: "c18local",
+    email: "founder@example.com",
+    preferredLanguage: "en",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c18local",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "account_login",
+    status: "connected",
+  });
+  const project = kernel.createProjectRoot({
+    companyId: "c18local",
+    workspaceId: "w18local",
+    label: "Company app",
+    rootPath: "/srv/company-app-local-readiness",
+    source: "server_existing",
+    gitInitialized: true,
+  });
+  const activated = kernel.activateProject({
+    companyId: "c18local",
+    workspaceId: "w18local",
+    projectId: project.projectId,
+  });
+
+  const onboarding = kernel.getOnboardingSnapshot({
+    companyId: "c18local",
+    workspaceId: "w18local",
+  });
+  const guidance = kernel.getChatSessionGuidance({
+    companyId: "c18local",
+    workspaceId: "w18local",
+    channelId: activated.channel.channelId,
+  });
+
+  assert.match(onboarding.message, /Execution bias prefers local\./);
+  assert.match(onboarding.message, /Local fast is not installed yet; local strong is not installed yet\./);
+  assert.equal(onboarding.nextActions.some((entry) => entry.kind === "finish_local_setup"), true);
+  assert.equal(
+    guidance.warnings.some((entry) => /Execution bias prefers local, but local runtime and models are not installed yet\./i.test(entry)),
+    true
+  );
+  assert.equal(guidance.nextActions.some((entry) => entry.kind === "finish_local_setup"), true);
+  assert.equal(
+    guidance.suggestedPrompts.some((entry) => /what still has to be installed so prefer local can actually take effect on this server/i.test(entry)),
+    true
+  );
+});
+
+test("ChipKernel surfaces repair_local_path when prefer_local is configured but the local lane degraded", () => {
+  const previousLocalVendor = process.env.CHIPOS_LOCAL_VENDOR;
+  const previousLocalSmall = process.env.CHIPOS_LOCAL_SMALL_MODEL;
+  delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
+  process.env.CHIPOS_LOCAL_VENDOR = "ollama";
+  process.env.CHIPOS_LOCAL_SMALL_MODEL = "qwen3:8b";
+
+  try {
+    const kernel = new ChipKernel({ persist: false });
+    kernel.upsertOwnerProfile({
+      companyId: "c18repair",
+      email: "founder@example.com",
+      preferredLanguage: "en",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c18repair",
+      installerFlavor: "codex",
+      kind: "codex",
+      authMode: "account_login",
+      status: "connected",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c18repair",
+      installerFlavor: "codex",
+      kind: "local_small",
+      authMode: "account_login",
+      status: "degraded",
+      accountLabel: "Local fast runtime",
+      failureReason: "model_health_probe_failed",
+    });
+    const project = kernel.createProjectRoot({
+      companyId: "c18repair",
+      workspaceId: "w18repair",
+      label: "Company app",
+      rootPath: "/srv/company-app-local-repair",
+      source: "server_existing",
+      gitInitialized: true,
+    });
+    const activated = kernel.activateProject({
+      companyId: "c18repair",
+      workspaceId: "w18repair",
+      projectId: project.projectId,
+    });
+
+    const onboarding = kernel.getOnboardingSnapshot({
+      companyId: "c18repair",
+      workspaceId: "w18repair",
+    });
+    const guidance = kernel.getChatSessionGuidance({
+      companyId: "c18repair",
+      workspaceId: "w18repair",
+      channelId: activated.channel.channelId,
+    });
+
+    assert.match(onboarding.message, /Local fast is degraded/i);
+    assert.equal(onboarding.nextActions.some((entry) => entry.kind === "repair_local_path"), true);
+    assert.equal(
+      guidance.warnings.some((entry) => /local path is degraded or disconnected/i.test(entry)),
+      true
+    );
+    assert.equal(guidance.nextActions.some((entry) => entry.kind === "repair_local_path"), true);
+    assert.equal(
+      guidance.suggestedPrompts.some((entry) => /which local runtime or model degraded and how to recover it safely/i.test(entry)),
+      true
+    );
+  } finally {
+    if (previousLocalVendor === undefined) delete process.env.CHIPOS_LOCAL_VENDOR;
+    else process.env.CHIPOS_LOCAL_VENDOR = previousLocalVendor;
+    if (previousLocalSmall === undefined) delete process.env.CHIPOS_LOCAL_SMALL_MODEL;
+    else process.env.CHIPOS_LOCAL_SMALL_MODEL = previousLocalSmall;
+  }
+});
+
+test("ChipKernel keeps Codex or Claude as the primary engine even after local models are updated", () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertEngineConnection({
+    companyId: "c18primary",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "account_login",
+    status: "disconnected",
+    failureReason: "expired_login",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c18primary",
+    installerFlavor: "codex",
+    kind: "local_small",
+    authMode: "account_login",
+    status: "connected",
+    accountLabel: "Local fast runtime",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c18primary",
+    installerFlavor: "codex",
+    kind: "local_strong",
+    authMode: "account_login",
+    status: "installing",
+    accountLabel: "Local strong runtime",
+  });
+
+  const primaryEngine = kernel.getPrimaryEngineConnection("c18primary");
+
+  assert.equal(primaryEngine?.kind, "codex");
+  assert.equal(primaryEngine?.status, "disconnected");
+});
+
 test("ChipKernel builds a unified chat bootstrap and guidance for the active General channel", async () => {
   const kernel = new ChipKernel({ persist: false });
   kernel.upsertOwnerProfile({
@@ -2755,6 +3587,22 @@ test("ChipKernel builds a unified chat bootstrap and guidance for the active Gen
     authMode: "account_login",
     status: "disconnected",
     failureReason: "expired_login",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c181",
+    installerFlavor: "codex",
+    kind: "local_small",
+    authMode: "account_login",
+    status: "connected",
+    accountLabel: "Local fast runtime",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c181",
+    installerFlavor: "codex",
+    kind: "local_strong",
+    authMode: "account_login",
+    status: "installing",
+    accountLabel: "Local strong runtime",
   });
   const project = kernel.createProjectRoot({
     companyId: "c181",
@@ -2810,6 +3658,8 @@ test("ChipKernel builds a unified chat bootstrap and guidance for the active Gen
   assert.equal(bootstrap.channel?.channelId, activated.channel.channelId);
   assert.equal(bootstrap.project?.projectId, project.projectId);
   assert.equal(bootstrap.operatingMode, "local_fallback");
+  assert.equal(bootstrap.engines.some((entry) => entry.kind === "local_small" && entry.status === "connected"), true);
+  assert.equal(bootstrap.engines.some((entry) => entry.kind === "local_strong" && entry.status === "installing"), true);
   assert.equal(bootstrap.workerSession ? true : false, true);
   assert.equal(bootstrap.workerSession?.backend, "local_model");
   assert.equal(bootstrap.messages.length, 4);
@@ -3186,8 +4036,19 @@ test("ChipKernel creates a background setup progress snapshot for post-bootstrap
   assert.equal(setup.plan.status, "running");
   assert.equal(setup.founderCanChat, true);
   assert.equal(setup.steps.length >= 8, true);
+  assert.equal(setup.stageSummary.bootstrapCoreTotal > 0, true);
+  assert.equal(setup.stageSummary.selfExpansionTotal > 0, true);
+  assert.equal(setup.stageSummary.currentStage, "bootstrap_core");
   assert.equal(
     setup.steps.some((step) => step.kind === "confirm_core_service_health" && step.status === "completed"),
+    true
+  );
+  assert.equal(
+    setup.steps.some(
+      (step) =>
+        step.kind === "confirm_core_service_health" &&
+        step.stage === "bootstrap_core"
+    ),
     true
   );
   assert.equal(
@@ -3213,6 +4074,7 @@ test("ChipKernel creates a background setup progress snapshot for post-bootstrap
     setup.steps.some(
       (step) =>
         step.kind === "prepare_starter_skills" &&
+        step.stage === "self_expansion" &&
         step.status === "pending" &&
         step.readiness === "waiting"
     ),
@@ -3373,6 +4235,20 @@ test("ChipKernel can dispatch the next actionable setup step into a real task", 
     assert.equal(completedStep?.lastTaskId, dispatched.task.taskId);
     assert.equal(completedStep?.lastTaskStatus, "completed");
     assert.equal(completedStep?.lastTaskRelation, "history");
+    const setupMemory = kernel.getMemory("c181vx").nodes;
+    assert.equal(
+      setupMemory.some(
+        (entry) =>
+          entry.domain === "workflow" &&
+          entry.workspaceId === "w181vx" &&
+          entry.relationshipId === dispatched.execution.setupStepId &&
+          entry.tags.includes("setup") &&
+          entry.tags.includes("completed") &&
+          entry.tags.includes("install_local_strong_model") &&
+          entry.tags.includes("bringup")
+      ),
+      true
+    );
   } finally {
     if (previousLocalVendor === undefined) delete process.env.CHIPOS_LOCAL_VENDOR;
     else process.env.CHIPOS_LOCAL_VENDOR = previousLocalVendor;
@@ -3797,6 +4673,10 @@ test("ChipKernel marks approval-waiting setup tasks as the blocking reason", asy
     assert.equal(waitingStep?.lastTaskRelation, "blocking");
     assert.equal(waitingStep?.recommendedAction?.kind, "inspect_task");
     assert.equal(waitingStep?.recommendedAction?.taskId, blockingTask.taskId);
+    assert.equal(refreshed.glyphState.consent.state, "pending");
+    assert.equal(refreshed.glyphState.movement.state, "blocked");
+    assert.equal(refreshed.glyphState.becoming.stage, "lawful_choice");
+    assert.equal(refreshed.glyphState.laws.noMovementWithoutConsent, true);
 
     (kernel as any).tasks.set(blockingTask.taskId, {
       ...blockingTask,
@@ -3872,12 +4752,27 @@ test("ChipKernel can pause setup and surface resume guidance", () => {
     });
     assert.equal(paused.plan.status, "paused");
     assert.equal(paused.nextExecution?.kind, "install_local_strong_model");
+    assert.equal(paused.glyphState.movement.state, "paused");
+    assert.equal(paused.glyphState.becoming.stage, "approximation");
+    assert.equal(paused.glyphState.protectedBase.state, "active");
+    assert.equal(paused.glyphState.companyLayer.state, "expanding");
+    const setupMemory = kernel.pageMemory({
+      companyId: "c181vp",
+      workspaceId: "w181vp",
+      relationshipId: paused.currentStep?.setupStepId,
+      tags: ["setup"],
+    });
+    assert.equal(setupMemory.nodes[0]?.glyphs.some((entry) => entry.glyphId === "residue"), true);
+    assert.equal(setupMemory.nodes[0]?.glyphs.some((entry) => entry.glyphId === "return"), true);
+    assert.equal(setupMemory.nodes[0]?.glyphs.some((entry) => entry.glyphId === "movement"), true);
 
     const guidance = kernel.getChatSessionGuidance({
       companyId: "c181vp",
       workspaceId: "w181vp",
     });
     assert.equal(guidance.setup?.status, "paused");
+    assert.equal(guidance.message.includes("Protected base is active."), true);
+    assert.equal(guidance.message.includes("Company layer is expanding."), true);
     assert.equal(guidance.nextActions.some((entry) => entry.kind === "resume_setup"), true);
     assert.equal(guidance.warnings.some((entry) => /background setup is paused/i.test(entry)), true);
   } finally {
@@ -3886,6 +4781,25 @@ test("ChipKernel can pause setup and surface resume guidance", () => {
     if (previousLocalSmall === undefined) delete process.env.CHIPOS_LOCAL_SMALL_MODEL;
     else process.env.CHIPOS_LOCAL_SMALL_MODEL = previousLocalSmall;
   }
+});
+
+test("ChipKernel records recovery-required notes as returned memory with an explicit consent boundary", () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertRecoveryState({
+    companyId: "c181recover",
+    status: "recovery_required",
+    recoveryPageEnabled: true,
+  });
+
+  const recoveryMemory = kernel.pageMemory({
+    companyId: "c181recover",
+    tags: ["recovery"],
+  });
+
+  assert.equal(recoveryMemory.nodes[0]?.title, "Recovery required");
+  assert.equal(recoveryMemory.nodes[0]?.glyphs.some((entry) => entry.glyphId === "residue"), true);
+  assert.equal(recoveryMemory.nodes[0]?.glyphs.some((entry) => entry.glyphId === "return"), true);
+  assert.equal(recoveryMemory.nodes[0]?.glyphs.some((entry) => entry.glyphId === "consent"), true);
 });
 
 test("ChipKernel can resume failed background setup steps", () => {
@@ -3923,6 +4837,109 @@ test("ChipKernel can resume failed background setup steps", () => {
   assert.equal(resumed.plan.lastErrorSummary, undefined);
   assert.equal(resumedStep?.status, "pending");
   assert.equal(resumedStep?.retryCount, 1);
+  const history = kernel.pageMemory({
+    companyId: "c181u",
+    relationshipId: strongModelStep.setupStepId,
+    tags: ["setup", "install_local_strong_model"],
+    limit: 10,
+  });
+  assert.equal(
+    history.nodes.some(
+      (entry) =>
+        entry.title === "Background setup resumed" &&
+        entry.tags.includes("resumed") &&
+        entry.tags.includes("recovery")
+    ),
+    true
+  );
+});
+
+test("ChipKernel tags retried local setup execution as recovery in workflow memory", async () => {
+  const previousLocalVendor = process.env.CHIPOS_LOCAL_VENDOR;
+  const previousLocalSmall = process.env.CHIPOS_LOCAL_SMALL_MODEL;
+  const previousLocalStrong = process.env.CHIPOS_LOCAL_STRONG_MODEL;
+  process.env.CHIPOS_LOCAL_VENDOR = "ollama";
+  process.env.CHIPOS_LOCAL_SMALL_MODEL = "qwen3:8b";
+  delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
+
+  try {
+    const kernel = new ChipKernel({ persist: false });
+    kernel.upsertOwnerProfile({
+      companyId: "c181recover",
+      email: "founder@example.com",
+      preferredLanguage: "en",
+      password: "founder-secret",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c181recover",
+      installerFlavor: "codex",
+      kind: "codex",
+      authMode: "account_login",
+      status: "connected",
+    });
+    const project = kernel.createProjectRoot({
+      companyId: "c181recover",
+      workspaceId: "w181recover",
+      label: "Company app",
+      rootPath: "/srv/company-app",
+      source: "server_existing",
+      gitInitialized: true,
+    });
+    const activated = kernel.activateProject({
+      companyId: "c181recover",
+      workspaceId: "w181recover",
+      projectId: project.projectId,
+    });
+
+    const initial = kernel.getSetupProgress({
+      companyId: "c181recover",
+      workspaceId: "w181recover",
+    });
+    const strongModelStep = initial.steps.find((step) => step.kind === "install_local_strong_model");
+    assert.ok(strongModelStep);
+
+    kernel.updateSetupStep({
+      companyId: "c181recover",
+      workspaceId: "w181recover",
+      setupStepId: strongModelStep.setupStepId,
+      status: "failed",
+      errorSummary: "Transient local model setup failure.",
+    });
+    kernel.resumeSetup({
+      companyId: "c181recover",
+      workspaceId: "w181recover",
+    });
+
+    const dispatched = await kernel.dispatchNextSetupExecution({
+      companyId: "c181recover",
+      workspaceId: "w181recover",
+      channelId: activated.channel.channelId,
+      automatic: true,
+    });
+
+    const history = kernel.pageMemory({
+      companyId: "c181recover",
+      relationshipId: strongModelStep.setupStepId,
+      tags: ["setup", "install_local_strong_model"],
+      limit: 10,
+    });
+    assert.equal(
+      history.nodes.some(
+        (entry) =>
+          entry.relationshipId === dispatched.execution.setupStepId &&
+          entry.tags.includes("completed") &&
+          entry.tags.includes("recovery")
+      ),
+      true
+    );
+  } finally {
+    if (previousLocalVendor === undefined) delete process.env.CHIPOS_LOCAL_VENDOR;
+    else process.env.CHIPOS_LOCAL_VENDOR = previousLocalVendor;
+    if (previousLocalSmall === undefined) delete process.env.CHIPOS_LOCAL_SMALL_MODEL;
+    else process.env.CHIPOS_LOCAL_SMALL_MODEL = previousLocalSmall;
+    if (previousLocalStrong === undefined) delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
+    else process.env.CHIPOS_LOCAL_STRONG_MODEL = previousLocalStrong;
+  }
 });
 
 test("ChipKernel can automatically retry a transient setup failure within the retry budget", async () => {

@@ -1,6 +1,7 @@
 import type {
   Channel,
   EngineConnection,
+  ExecutionBias,
   OnboardingNextAction,
   ProjectDiscoveryCandidate,
   ProjectRoot,
@@ -9,17 +10,366 @@ import type {
   OperatingMode,
   SetupHealthCheckArtifact,
   SetupGuidanceSummary,
+  SetupLocalReadinessStatus,
 } from "./contracts.js";
 
 interface OnboardingMessageInput {
   language: HumanLanguage;
   operatingMode: OperatingMode;
   primaryEngine: EngineConnection | null;
+  engines: EngineConnection[];
+  executionBias: ExecutionBias;
+  healthChecks?: SetupHealthCheckArtifact | null;
   projectCount: number;
   channelCount: number;
   discoveredCount: number;
   recovery: RecoveryState | null;
   setup: SetupGuidanceSummary | null;
+}
+
+type LocalEngineKind = Extract<EngineConnection["kind"], "local_small" | "local_strong">;
+type LocalEngineReadinessStatus = SetupLocalReadinessStatus;
+type LocalExecutionReadinessState = "ready" | "recovering" | "installing" | "configured" | "missing";
+
+interface LocalReadinessSnapshot {
+  runtimeStatus: SetupLocalReadinessStatus;
+  fastStatus: LocalEngineReadinessStatus;
+  strongStatus: LocalEngineReadinessStatus;
+}
+
+function buildSetupGlyphNarrative(language: HumanLanguage, setup: SetupGuidanceSummary | null): string | null {
+  const glyph = setup?.glyphState;
+  if (!glyph) return null;
+  const milestoneTitle = glyph.milestone.title;
+
+  if (language === "de") {
+    const protectedBase =
+      glyph.protectedBase.state === "secured"
+        ? "gesichert"
+        : glyph.protectedBase.state === "active"
+          ? "aktiv"
+          : "wartend";
+    const companyLayer =
+      glyph.companyLayer.state === "ready"
+        ? "bereit"
+        : glyph.companyLayer.state === "expanding"
+          ? "im Ausbau"
+          : "wartend";
+    if (glyph.consent.state === "pending") {
+      return `Die geschuetzte Basis ist ${protectedBase}. Die Company-Layer ist ${companyLayer}. ChipOS wartet an einer Founder-Freigabe vor ${milestoneTitle}.`;
+    }
+    if (glyph.movement.state === "paused") {
+      return `Die geschuetzte Basis ist ${protectedBase}. Die Company-Layer ist ${companyLayer}. Die Setup-Bewegung ist bei ${milestoneTitle} pausiert.`;
+    }
+    if (glyph.movement.state === "failed") {
+      return `Die geschuetzte Basis ist ${protectedBase}. Die Company-Layer ist ${companyLayer}. Die Setup-Bewegung ist bei ${milestoneTitle} gestoppt und braucht Aufmerksamkeit.`;
+    }
+    if (glyph.movement.state === "running") {
+      return `Die geschuetzte Basis ist ${protectedBase}. Die Company-Layer ist ${companyLayer}. ChipOS arbeitet gerade an ${milestoneTitle}.`;
+    }
+    return `Die geschuetzte Basis ist ${protectedBase}. Die Company-Layer ist ${companyLayer}.`;
+  }
+
+  if (language === "vi") {
+    const protectedBase =
+      glyph.protectedBase.state === "secured"
+        ? "da duoc bao ve"
+        : glyph.protectedBase.state === "active"
+          ? "dang duoc cung co"
+          : "dang cho";
+    const companyLayer =
+      glyph.companyLayer.state === "ready"
+        ? "da san sang"
+        : glyph.companyLayer.state === "expanding"
+          ? "dang mo rong"
+          : "dang cho";
+    if (glyph.consent.state === "pending") {
+      return `Nen tang bao ve ${protectedBase}. Lop cong ty ${companyLayer}. ChipOS dang dung o moc founder phe duyet truoc ${milestoneTitle}.`;
+    }
+    if (glyph.movement.state === "paused") {
+      return `Nen tang bao ve ${protectedBase}. Lop cong ty ${companyLayer}. Setup dang tam dung tai ${milestoneTitle}.`;
+    }
+    if (glyph.movement.state === "failed") {
+      return `Nen tang bao ve ${protectedBase}. Lop cong ty ${companyLayer}. Setup dang dung tai ${milestoneTitle} va can duoc xem lai.`;
+    }
+    if (glyph.movement.state === "running") {
+      return `Nen tang bao ve ${protectedBase}. Lop cong ty ${companyLayer}. ChipOS dang xu ly ${milestoneTitle}.`;
+    }
+    return `Nen tang bao ve ${protectedBase}. Lop cong ty ${companyLayer}.`;
+  }
+
+  const protectedBase =
+    glyph.protectedBase.state === "secured"
+      ? "secured"
+      : glyph.protectedBase.state === "active"
+        ? "active"
+        : "waiting";
+  const companyLayer =
+    glyph.companyLayer.state === "ready"
+      ? "ready"
+      : glyph.companyLayer.state === "expanding"
+        ? "expanding"
+        : "waiting";
+  if (glyph.consent.state === "pending") {
+    return `Protected base is ${protectedBase}. Company layer is ${companyLayer}. ChipOS is waiting at a founder approval checkpoint before ${milestoneTitle}.`;
+  }
+  if (glyph.movement.state === "paused") {
+    return `Protected base is ${protectedBase}. Company layer is ${companyLayer}. Setup movement is paused at ${milestoneTitle}.`;
+  }
+  if (glyph.movement.state === "failed") {
+    return `Protected base is ${protectedBase}. Company layer is ${companyLayer}. Setup movement stopped at ${milestoneTitle} and needs attention.`;
+  }
+  if (glyph.movement.state === "running") {
+    return `Protected base is ${protectedBase}. Company layer is ${companyLayer}. ChipOS is currently working on ${milestoneTitle}.`;
+  }
+  return `Protected base is ${protectedBase}. Company layer is ${companyLayer}.`;
+}
+
+function localEngineStatusPriority(status: LocalEngineReadinessStatus): number {
+  if (status === "connected") return 5;
+  if (status === "degraded") return 4;
+  if (status === "installing") return 3;
+  if (status === "disconnected") return 2;
+  if (status === "configured") return 1;
+  return 0;
+}
+
+function representativeLocalEngine(engines: EngineConnection[], kind: LocalEngineKind): EngineConnection | null {
+  const matches = engines.filter((entry) => entry.kind === kind);
+  if (!matches.length) return null;
+  return (
+    matches
+      .slice()
+      .sort((left, right) => {
+        const rankDelta = localEngineStatusPriority(right.status) - localEngineStatusPriority(left.status);
+        if (rankDelta) return rankDelta;
+        return right.updatedAt.localeCompare(left.updatedAt);
+      })[0] || null
+  );
+}
+
+function localEngineConnectionStatus(
+  engines: EngineConnection[],
+  kind: LocalEngineKind
+): EngineConnection["status"] | null {
+  return representativeLocalEngine(engines, kind)?.status || null;
+}
+
+function mergedLocalStatus(
+  engineStatus: EngineConnection["status"] | null,
+  fallbackStatus?: SetupLocalReadinessStatus | null
+): LocalEngineReadinessStatus {
+  return engineStatus || fallbackStatus || "missing";
+}
+
+function buildLocalReadinessSnapshot(input: {
+  engines: EngineConnection[];
+  healthChecks?: SetupHealthCheckArtifact | null;
+}): LocalReadinessSnapshot {
+  return {
+    runtimeStatus: input.healthChecks?.localRuntimeStatus || "missing",
+    fastStatus: mergedLocalStatus(
+      localEngineConnectionStatus(input.engines, "local_small"),
+      input.healthChecks?.localSmallModelStatus
+    ),
+    strongStatus: mergedLocalStatus(
+      localEngineConnectionStatus(input.engines, "local_strong"),
+      input.healthChecks?.localStrongModelStatus
+    ),
+  };
+}
+
+function hasConnectedLocalEngine(snapshot: LocalReadinessSnapshot): boolean {
+  return snapshot.fastStatus === "connected" || snapshot.strongStatus === "connected";
+}
+
+function localExecutionReadinessState(snapshot: LocalReadinessSnapshot): LocalExecutionReadinessState {
+  if (hasConnectedLocalEngine(snapshot)) {
+    return "ready";
+  }
+  const statuses = [snapshot.runtimeStatus, snapshot.fastStatus, snapshot.strongStatus];
+  if (statuses.some((status) => status === "degraded" || status === "disconnected")) {
+    return "recovering";
+  }
+  if (statuses.some((status) => status === "installing")) {
+    return "installing";
+  }
+  if (statuses.some((status) => status === "configured")) {
+    return "configured";
+  }
+  return "missing";
+}
+
+function localEngineStatusLabel(language: HumanLanguage, status: LocalEngineReadinessStatus): string {
+  if (language === "de") {
+    if (status === "connected") return "verbunden";
+    if (status === "configured") return "konfiguriert";
+    if (status === "installing") return "wird installiert";
+    if (status === "degraded") return "degradiert";
+    if (status === "disconnected") return "getrennt";
+    return "noch nicht installiert";
+  }
+  if (language === "vi") {
+    if (status === "connected") return "da ket noi";
+    if (status === "configured") return "da duoc cau hinh";
+    if (status === "installing") return "dang cai dat";
+    if (status === "degraded") return "dang giam cap";
+    if (status === "disconnected") return "dang ngat ket noi";
+    return "chua duoc cai dat";
+  }
+  if (status === "connected") return "connected";
+  if (status === "configured") return "configured";
+  if (status === "installing") return "installing";
+  if (status === "degraded") return "degraded";
+  if (status === "disconnected") return "disconnected";
+  return "not installed yet";
+}
+
+function shouldDescribeLocalExecution(executionBias: ExecutionBias, engines: EngineConnection[]): boolean {
+  if (executionBias === "prefer_local") return true;
+  return engines.some((entry) => entry.kind === "local_small" || entry.kind === "local_strong");
+}
+
+function buildLocalExecutionSummary(input: {
+  language: HumanLanguage;
+  executionBias: ExecutionBias;
+  engines: EngineConnection[];
+  healthChecks?: SetupHealthCheckArtifact | null;
+}): string | null {
+  if (!shouldDescribeLocalExecution(input.executionBias, input.engines)) {
+    return null;
+  }
+  const snapshot = buildLocalReadinessSnapshot({
+    engines: input.engines,
+    healthChecks: input.healthChecks,
+  });
+  const fastStatus = localEngineStatusLabel(input.language, snapshot.fastStatus);
+  const strongStatus = localEngineStatusLabel(input.language, snapshot.strongStatus);
+  if (input.language === "de") {
+    const biasLead =
+      input.executionBias === "prefer_cloud"
+        ? "Die Ausfuehrungsstrategie bevorzugt die primaere Engine."
+        : input.executionBias === "balanced"
+          ? "Die Ausfuehrungsstrategie ist ausgewogen."
+          : "Die Ausfuehrungsstrategie bevorzugt lokal.";
+    return `${biasLead} Local fast ist ${fastStatus}; local strong ist ${strongStatus}.`;
+  }
+  if (input.language === "vi") {
+    const biasLead =
+      input.executionBias === "prefer_cloud"
+        ? "Execution bias dang uu tien engine chinh."
+        : input.executionBias === "balanced"
+          ? "Execution bias hien dang can bang."
+          : "Execution bias dang uu tien local.";
+    return `${biasLead} Local fast ${fastStatus}; local strong ${strongStatus}.`;
+  }
+  const biasLead =
+    input.executionBias === "prefer_cloud"
+      ? "Execution bias prefers the primary engine."
+      : input.executionBias === "balanced"
+        ? "Execution bias is balanced."
+        : "Execution bias prefers local.";
+  return `${biasLead} Local fast is ${fastStatus}; local strong is ${strongStatus}.`;
+}
+
+function buildLocalExecutionReadinessWarning(input: {
+  language: HumanLanguage;
+  executionBias: ExecutionBias;
+  engines: EngineConnection[];
+  healthChecks?: SetupHealthCheckArtifact | null;
+}): string | null {
+  const snapshot = buildLocalReadinessSnapshot({
+    engines: input.engines,
+    healthChecks: input.healthChecks,
+  });
+  const readinessState = localExecutionReadinessState(snapshot);
+  if (input.executionBias !== "prefer_local" || readinessState === "ready") {
+    return null;
+  }
+  if (input.language === "de") {
+    if (readinessState === "recovering") {
+      return "Die Ausfuehrungsstrategie bevorzugt lokal, aber die lokale Laufzeit oder die Modelle sind degradiert oder getrennt.";
+    }
+    if (readinessState === "installing") {
+      return "Die Ausfuehrungsstrategie bevorzugt lokal, aber das lokale Setup laeuft noch.";
+    }
+    if (readinessState === "configured") {
+      return "Die Ausfuehrungsstrategie bevorzugt lokal, aber der lokale Pfad ist bisher nur konfiguriert und noch nicht verbunden.";
+    }
+    return "Die Ausfuehrungsstrategie bevorzugt lokal, aber lokale Laufzeit und Modelle sind noch nicht installiert.";
+  }
+  if (input.language === "vi") {
+    if (readinessState === "recovering") {
+      return "Execution bias dang uu tien local nhung local runtime hoac model dang bi giam cap hoac mat ket noi.";
+    }
+    if (readinessState === "installing") {
+      return "Execution bias dang uu tien local nhung local setup van dang chay.";
+    }
+    if (readinessState === "configured") {
+      return "Execution bias dang uu tien local nhung duong local moi chi duoc cau hinh va chua ket noi.";
+    }
+    return "Execution bias dang uu tien local nhung local runtime va model van chua duoc cai dat.";
+  }
+  if (readinessState === "recovering") {
+    return "Execution bias prefers local, but the local path is degraded or disconnected.";
+  }
+  if (readinessState === "installing") {
+    return "Execution bias prefers local, but local setup is still running.";
+  }
+  if (readinessState === "configured") {
+    return "Execution bias prefers local, but the local path is only configured so far and not connected yet.";
+  }
+  return "Execution bias prefers local, but local runtime and models are not installed yet.";
+}
+
+function buildLocalExecutionReadinessPrompt(input: {
+  language: HumanLanguage;
+  executionBias: ExecutionBias;
+  engines: EngineConnection[];
+  healthChecks?: SetupHealthCheckArtifact | null;
+}): string | null {
+  const snapshot = buildLocalReadinessSnapshot({
+    engines: input.engines,
+    healthChecks: input.healthChecks,
+  });
+  const readinessState = localExecutionReadinessState(snapshot);
+  if (input.executionBias !== "prefer_local" || readinessState === "ready") {
+    return null;
+  }
+  if (input.language === "de") {
+    if (readinessState === "recovering") {
+      return "Zeig mir, welche lokale Runtime oder welches Modell degradiert ist und wie wir es sicher wiederherstellen.";
+    }
+    if (readinessState === "installing") {
+      return "Zeig mir, welcher lokale Setup-Schritt noch laeuft, bevor prefer local voll uebernehmen kann.";
+    }
+    if (readinessState === "configured") {
+      return "Zeig mir, welcher lokale Teil nur konfiguriert ist und was noch verbunden werden muss.";
+    }
+    return "Zeig mir, was auf diesem Server noch installiert werden muss, damit prefer local wirklich greifen kann.";
+  }
+  if (input.language === "vi") {
+    if (readinessState === "recovering") {
+      return "Hay cho toi biet local runtime hoac model nao dang giam cap va cach phuc hoi no an toan.";
+    }
+    if (readinessState === "installing") {
+      return "Hay cho toi biet buoc local setup nao van dang chay truoc khi prefer local co the tiep quan.";
+    }
+    if (readinessState === "configured") {
+      return "Hay cho toi biet phan local nao moi chi duoc cau hinh va van con thieu ket noi gi.";
+    }
+    return "Hay cho toi biet con phai cai dat gi de prefer local thuc su co hieu luc tren server nay.";
+  }
+  if (readinessState === "recovering") {
+    return "Show me which local runtime or model degraded and how to recover it safely.";
+  }
+  if (readinessState === "installing") {
+    return "Show me which local setup step is still running before prefer local can take over.";
+  }
+  if (readinessState === "configured") {
+    return "Show me which local runtime or model is only configured and what still has to connect.";
+  }
+  return "Show me what still has to be installed so prefer local can actually take effect on this server.";
 }
 
 export function buildOnboardingMessage(input: OnboardingMessageInput): string {
@@ -34,6 +384,13 @@ export function buildOnboardingMessage(input: OnboardingMessageInput): string {
   const setupTitle = input.setup?.currentStepTitle;
   const setupEta = input.setup?.estimatedMinutesRemaining || 0;
   const setupPercent = input.setup?.percentComplete || 0;
+  const setupGlyphNarrative = buildSetupGlyphNarrative(input.language, input.setup);
+  const localExecutionSummary = buildLocalExecutionSummary({
+    language: input.language,
+    executionBias: input.executionBias,
+    engines: input.engines,
+    healthChecks: input.healthChecks,
+  });
 
   if (input.language === "de") {
     return [
@@ -58,6 +415,8 @@ export function buildOnboardingMessage(input: OnboardingMessageInput): string {
           : `Das Hintergrund-Setup ist zu ${setupPercent}% fertig${
               setupTitle ? ` und arbeitet gerade an ${setupTitle}` : ""
             }. Etwa ${setupEta} Minuten bleiben.`,
+      setupGlyphNarrative,
+      localExecutionSummary,
     ].join(" ");
   }
 
@@ -84,6 +443,8 @@ export function buildOnboardingMessage(input: OnboardingMessageInput): string {
           : `Background setup da hoan thanh ${setupPercent}%${
               setupTitle ? ` va hien dang xu ly ${setupTitle}` : ""
             }. Con khoang ${setupEta} phut.`,
+      setupGlyphNarrative,
+      localExecutionSummary,
     ].join(" ");
   }
 
@@ -109,6 +470,8 @@ export function buildOnboardingMessage(input: OnboardingMessageInput): string {
         : `Background setup is ${setupPercent}% complete${
             setupTitle ? ` and is currently working on ${setupTitle}` : ""
           }. About ${setupEta} minutes remain.`,
+    setupGlyphNarrative,
+    localExecutionSummary,
   ].join(" ");
 }
 
@@ -121,6 +484,12 @@ export function buildLocalizedOnboardingAction(
       return {
         title: "Engine verbinden",
         detail: "Verbinde Codex oder Claude, damit ChipOS nicht im lokalen Fallback bleiben muss.",
+      };
+    }
+    if (key === "finish_local_setup") {
+      return {
+        title: "Lokales Setup abschliessen",
+        detail: "Pruefe lokale Runtime und Modelle, damit prefer local in diesem Workspace wirklich uebernehmen kann.",
       };
     }
     if (key === "activate_project") {
@@ -141,10 +510,22 @@ export function buildLocalizedOnboardingAction(
         detail: "Oeffne die verknuepfte Aufgabe, um Freigabe, Ergebnis oder Blocker direkt zu sehen.",
       };
     }
+    if (key === "repair_local_path") {
+      return {
+        title: "Lokalen Pfad reparieren",
+        detail: "Pruefe degradierten oder getrennten Local-fast-/Local-strong-Pfad, bevor lokale Ausfuehrung wieder uebernimmt.",
+      };
+    }
     if (key === "review_frontier") {
       return {
         title: "Frontier pruefen",
         detail: "Oeffne den aktiven Frontier-Workflow und pruefe Shard-Ergebnis, Merge-Vertrauen oder Fehler direkt.",
+      };
+    }
+    if (key === "review_imported_skills") {
+      return {
+        title: "Importierte Skills pruefen",
+        detail: "Pruefe importierte externe Skills und fuehre offene Adapter-Reviews fuer ChipOS aus.",
       };
     }
     if (key === "review_recovery") {
@@ -208,6 +589,12 @@ export function buildLocalizedOnboardingAction(
         detail: "Ket noi Codex hoac Claude de ChipOS khong phai chi dung local fallback.",
       };
     }
+    if (key === "finish_local_setup") {
+      return {
+        title: "Hoan tat local setup",
+        detail: "Xem local runtime va model de prefer local thuc su co the tiep quan trong workspace nay.",
+      };
+    }
     if (key === "activate_project") {
       return {
         title: "Kich hoat project",
@@ -226,10 +613,22 @@ export function buildLocalizedOnboardingAction(
         detail: "Mo task lien ket de xem phe duyet, ket qua hoac blocker hien tai.",
       };
     }
+    if (key === "repair_local_path") {
+      return {
+        title: "Sua local path",
+        detail: "Kiem tra local fast hoac local strong dang bi giam cap hay mat ket noi truoc khi local execution tiep tuc.",
+      };
+    }
     if (key === "review_frontier") {
       return {
         title: "Xem frontier",
         detail: "Mo workflow frontier hien tai de xem ket qua shard, do tin cay merge hoac loi.",
+      };
+    }
+    if (key === "review_imported_skills") {
+      return {
+        title: "Xem imported skill",
+        detail: "Kiem tra imported skill ben ngoai va chay cac adapter review con dang cho trong ChipOS.",
       };
     }
     if (key === "review_recovery") {
@@ -292,6 +691,12 @@ export function buildLocalizedOnboardingAction(
       detail: "Reconnect Codex or Claude so ChipOS does not stay in local fallback mode.",
     };
   }
+  if (key === "finish_local_setup") {
+    return {
+      title: "Finish local setup",
+      detail: "Review the local runtime and model path so prefer local can actually take over in this workspace.",
+    };
+  }
   if (key === "activate_project") {
     return {
       title: "Activate project",
@@ -310,10 +715,22 @@ export function buildLocalizedOnboardingAction(
       detail: "Open the linked task to review approval, output, or the current blocker directly.",
     };
   }
+  if (key === "repair_local_path") {
+    return {
+      title: "Repair local path",
+      detail: "Inspect the degraded or disconnected local runtime or model path before local execution takes over again.",
+    };
+  }
   if (key === "review_frontier") {
     return {
       title: "Review frontier",
       detail: "Open the active frontier workflow to inspect shard quality, merge confidence, or the current blocker.",
+    };
+  }
+  if (key === "review_imported_skills") {
+    return {
+      title: "Review imported skills",
+      detail: "Inspect imported external skills and run any pending ChipOS adapter reviews.",
     };
   }
   if (key === "review_recovery") {
@@ -373,11 +790,14 @@ export function buildLocalizedOnboardingAction(
 export function buildOnboardingNextActions(input: {
   language: HumanLanguage;
   primaryEngine: EngineConnection | null;
+  engines: EngineConnection[];
+  executionBias: ExecutionBias;
   projects: ProjectRoot[];
   channels: Channel[];
   discoveredProjects: ProjectDiscoveryCandidate[];
   recovery: RecoveryState | null;
   setup: SetupGuidanceSummary | null;
+  healthChecks?: SetupHealthCheckArtifact | null;
   starterSkillCount?: number;
   failedStarterSkillCount?: number;
   failedStarterSkillPackageId?: string;
@@ -392,8 +812,16 @@ export function buildOnboardingNextActions(input: {
   reviewFrontierTaskId?: string;
   reviewFrontierNote?: string;
   runnableFrontierId?: string;
+  pendingImportedSkillReviewCount?: number;
+  blockedImportedSkillReviewCount?: number;
+  reviewImportedSkillInstallationId?: string;
 }): OnboardingNextAction[] {
   const actions: OnboardingNextAction[] = [];
+  const localReadinessSnapshot = buildLocalReadinessSnapshot({
+    engines: input.engines,
+    healthChecks: input.healthChecks,
+  });
+  const localReadinessState = localExecutionReadinessState(localReadinessSnapshot);
 
   if (!input.primaryEngine || input.primaryEngine.status !== "connected") {
     actions.push({
@@ -406,6 +834,23 @@ export function buildOnboardingNextActions(input: {
     actions.push({
       kind: "review_recovery",
       ...buildLocalizedOnboardingAction(input.language, "review_recovery"),
+    });
+  }
+
+  if (input.executionBias === "prefer_local" && localReadinessState === "recovering") {
+    actions.push({
+      kind: "repair_local_path",
+      ...buildLocalizedOnboardingAction(input.language, "repair_local_path"),
+    });
+  } else if (
+    input.executionBias === "prefer_local" &&
+    (localReadinessState === "installing" ||
+      localReadinessState === "configured" ||
+      localReadinessState === "missing")
+  ) {
+    actions.push({
+      kind: "finish_local_setup",
+      ...buildLocalizedOnboardingAction(input.language, "finish_local_setup"),
     });
   }
 
@@ -430,6 +875,14 @@ export function buildOnboardingNextActions(input: {
     actions.push({
       kind: "review_starter_skills",
       ...buildLocalizedOnboardingAction(input.language, "review_starter_skills"),
+    });
+  }
+
+  if ((input.blockedImportedSkillReviewCount || 0) > 0 || (input.pendingImportedSkillReviewCount || 0) > 0) {
+    actions.push({
+      kind: "review_imported_skills",
+      installationId: input.reviewImportedSkillInstallationId,
+      ...buildLocalizedOnboardingAction(input.language, "review_imported_skills"),
     });
   }
 
@@ -530,12 +983,16 @@ export function buildChatSessionWarnings(input: {
   language: HumanLanguage;
   operatingMode: OperatingMode;
   primaryEngine: EngineConnection | null;
+  engines: EngineConnection[];
+  executionBias: ExecutionBias;
   recovery: RecoveryState | null;
   channel: Channel | null;
   project: ProjectRoot | null;
   setup: SetupGuidanceSummary | null;
   healthChecks?: SetupHealthCheckArtifact | null;
   failedStarterSkillCount?: number;
+  pendingImportedSkillReviewCount?: number;
+  blockedImportedSkillReviewCount?: number;
 }): string[] {
   const warnings: string[] = [];
 
@@ -555,6 +1012,16 @@ export function buildChatSessionWarnings(input: {
     } else {
       warnings.push("The primary engine is connected, but currently degraded.");
     }
+  }
+
+  const localExecutionWarning = buildLocalExecutionReadinessWarning({
+    language: input.language,
+    executionBias: input.executionBias,
+    engines: input.engines,
+    healthChecks: input.healthChecks,
+  });
+  if (localExecutionWarning) {
+    warnings.push(localExecutionWarning);
   }
 
   if (input.recovery?.status === "recovery_required") {
@@ -633,6 +1100,24 @@ export function buildChatSessionWarnings(input: {
     }
   }
 
+  if ((input.blockedImportedSkillReviewCount || 0) > 0) {
+    if (input.language === "de") {
+      warnings.push("Mindestens ein importierter Skill wurde im Adapter-Review blockiert und braucht Aufmerksamkeit.");
+    } else if (input.language === "vi") {
+      warnings.push("Co it nhat mot imported skill da bi chan trong adapter review va can duoc xem lai.");
+    } else {
+      warnings.push("At least one imported skill was blocked by adapter review and needs attention.");
+    }
+  } else if ((input.pendingImportedSkillReviewCount || 0) > 0) {
+    if (input.language === "de") {
+      warnings.push("Es gibt importierte Skills, die noch auf ein ChipOS-Adapter-Review warten.");
+    } else if (input.language === "vi") {
+      warnings.push("Van con imported skill dang cho ChipOS adapter review.");
+    } else {
+      warnings.push("There are imported skills waiting for ChipOS adapter review.");
+    }
+  }
+
   return warnings.slice(0, 4);
 }
 
@@ -651,11 +1136,20 @@ export function buildChatSessionPrompts(input: {
   project: ProjectRoot | null;
   discoveredProjects: ProjectDiscoveryCandidate[];
   operatingMode: OperatingMode;
+  engines: EngineConnection[];
+  executionBias: ExecutionBias;
   recovery: RecoveryState | null;
   setup: SetupGuidanceSummary | null;
+  healthChecks?: SetupHealthCheckArtifact | null;
   starterSkillCount?: number;
   failedStarterSkillCount?: number;
 }): string[] {
+  const localExecutionPrompt = buildLocalExecutionReadinessPrompt({
+    language: input.language,
+    executionBias: input.executionBias,
+    engines: input.engines,
+    healthChecks: input.healthChecks,
+  });
   const setupPrompt =
     input.setup?.status === "failed"
       ? input.language === "de"
@@ -701,20 +1195,20 @@ export function buildChatSessionPrompts(input: {
           "Zeig mir die gefundenen Server-Projekte und hilf mir, eines fuer General auszuwaehlen.",
           `Uebernimm das Projekt unter ${candidate.rootPath} und binde es an General.`,
           "Erklaere mir zuerst kurz, was ChipOS auf diesem Server schon fuer mich tun kann.",
-        ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt]);
+        ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt, localExecutionPrompt]);
       }
       if (input.language === "vi") {
         return compactGuidancePrompts([
           "Hay cho toi xem cac project ChipOS vua tim thay tren server va giup toi chon mot project cho General.",
           `Hay nhan project tai ${candidate.rootPath} va gan no vao kenh General.`,
           "Truoc tien, hay giai thich ngan gon ChipOS co the lam gi cho toi tren server nay.",
-        ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt]);
+        ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt, localExecutionPrompt]);
       }
       return compactGuidancePrompts([
         "Show me the server projects ChipOS found and help me choose one for the General channel.",
         `Adopt the project at ${candidate.rootPath} and bind it to General.`,
         "First, explain briefly what ChipOS can already do for me on this server.",
-      ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt]);
+      ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt, localExecutionPrompt]);
     }
 
     if (input.language === "de") {
@@ -722,20 +1216,20 @@ export function buildChatSessionPrompts(input: {
         "Lege ein neues Projekt auf diesem Server an und erklaere mir den naechsten sicheren Schritt.",
         "Zeig mir zuerst, welche Faehigkeiten ChipOS schon eingebaut hat.",
         "Hilf mir, den ersten sinnvollen Arbeitsbereich fuer meine Firma aufzusetzen.",
-      ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt]);
+      ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt, localExecutionPrompt]);
     }
     if (input.language === "vi") {
       return compactGuidancePrompts([
         "Hay tao cho toi mot project moi tren server nay va giai thich buoc an toan tiep theo.",
         "Truoc tien, hay cho toi biet ChipOS da co san nhung kha nang gi.",
         "Hay giup toi thiet lap khong gian lam viec dau tien phu hop cho cong ty.",
-      ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt]);
+      ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt, localExecutionPrompt]);
     }
     return compactGuidancePrompts([
       "Create a new project on this server and explain the safest next step.",
       "First, show me which capabilities ChipOS already has built in.",
       "Help me set up the first useful workspace for my company.",
-    ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt]);
+    ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt, localExecutionPrompt]);
   }
 
   const projectLabel = input.project.label || input.project.rootPath;
@@ -751,7 +1245,7 @@ export function buildChatSessionPrompts(input: {
       input.recovery?.status === "rollback_available"
         ? "Pruefe die letzte Live-Aenderung und sage mir, ob ein Rollback sinnvoll ist."
         : "Zeig mir die naechste sichere Aufgabe, die wir jetzt direkt aus dem Chat erledigen koennen.",
-    ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt]);
+    ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt, localExecutionPrompt]);
   }
 
   if (input.language === "vi") {
@@ -764,7 +1258,7 @@ export function buildChatSessionPrompts(input: {
       input.recovery?.status === "rollback_available"
         ? "Hay xem lai thay doi live gan nhat va cho toi biet co nen rollback khong."
         : "Hay cho toi nhiem vu an toan tiep theo co the lam ngay tu chat nay.",
-    ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt]);
+    ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt, localExecutionPrompt]);
   }
 
   return compactGuidancePrompts([
@@ -776,5 +1270,5 @@ export function buildChatSessionPrompts(input: {
     input.recovery?.status === "rollback_available"
       ? "Review the latest live change and tell me whether a rollback is needed."
       : "Show me the next safe task we can do directly from this chat.",
-  ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt]);
+  ], [starterSkillPrompt, starterSkillFailurePrompt, setupPrompt, localExecutionPrompt]);
 }

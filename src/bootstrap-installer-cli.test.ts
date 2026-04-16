@@ -96,6 +96,31 @@ test("bootstrap installer CLI emits a structured checkpoint report envelope", ()
   assert.ok(fs.existsSync(stateFile));
 });
 
+test("bootstrap installer CLI text report surfaces founder handoff details", () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-installer-cli-"));
+  const configPath = writeInstallerConfig(tempRoot);
+  const stateFile = path.join(tempRoot, "checkpoint.json");
+
+  const result = runInstallerCli([
+    "--config",
+    configPath,
+    "--run",
+    "--state-file",
+    stateFile,
+  ]);
+  const stderr = String(result.stderr);
+  const stdout = String(result.stdout);
+
+  assert.equal(result.status, 0, stderr);
+  assert.match(stdout, /ChipOS bootstrap installer report/i);
+  assert.match(stdout, /Founder handoff:/i);
+  assert.match(stdout, /Preview URL: http:\/\/203\.0\.113\.10:4321/i);
+  assert.match(stdout, /Founder account: founder@example\.com/i);
+  assert.match(stdout, /Access mode: browser preview then live sign in/i);
+  assert.match(stdout, /Open the founder preview, complete live sign-in/i);
+  assert.ok(fs.existsSync(stateFile));
+});
+
 test("bootstrap installer CLI rejects max-steps values above the supported limit", () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-installer-cli-"));
   const configPath = writeInstallerConfig(tempRoot);
@@ -156,4 +181,22 @@ test("bootstrap installer CLI reports invalid config JSON without a stack trace"
   assert.equal(result.status, 1);
   assert.match(String(result.stderr), /invalid installer config json/i);
   assert.doesNotMatch(String(result.stderr), /SyntaxError:/i);
+});
+
+test("bootstrap installer CLI rejects resume when the checkpoint is missing", () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-installer-cli-"));
+  const configPath = writeInstallerConfig(tempRoot);
+  const missingStateFile = path.join(tempRoot, "missing-checkpoint.json");
+
+  const result = runInstallerCli([
+    "--config",
+    configPath,
+    "--resume",
+    "--state-file",
+    missingStateFile,
+    "--report-json",
+  ]);
+
+  assert.equal(result.status, 1);
+  assert.match(String(result.stderr), /no bootstrap checkpoint found to resume/i);
 });

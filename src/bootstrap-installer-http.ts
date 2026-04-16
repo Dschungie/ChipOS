@@ -116,7 +116,17 @@ export interface BootstrapInstallerHandoffSessionResponse {
   handoffTokenExpiresAt: string;
   confirmationExpiresAt?: string;
   confirmationToken: string;
+  founderAccessKit: BootstrapInstallerFounderAccessKit;
   summary: string;
+}
+
+export interface BootstrapInstallerFounderAccessKit {
+  previewUrl: string;
+  accessUrl: string;
+  accessMode: "one_time_founder_handoff";
+  ownerEmail: string;
+  expiresAt: string;
+  nextStep: string;
 }
 
 export interface BootstrapInstallerHandoffConfirmationResponse {
@@ -176,6 +186,8 @@ function exampleInstallerInput(): BootstrapInstallerInput {
 
 function jsonHeaders(status = 200): Record<string, string> {
   return {
+    ...buildSharedSecurityHeaders(),
+    "cache-control": "no-store",
     "content-type": "application/json; charset=utf-8",
     ...(status === 204 ? { "content-length": "0" } : {}),
   };
@@ -196,7 +208,11 @@ function sendText(
   body: string,
   contentType: "text/html" | "text/css" | "text/javascript"
 ): void {
+  const isHtml = contentType === "text/html";
   res.writeHead(status, {
+    ...buildSharedSecurityHeaders(),
+    ...(isHtml ? buildHtmlSecurityHeaders() : {}),
+    ...(isHtml ? { "cache-control": "no-store" } : {}),
     "content-type": `${contentType}; charset=utf-8`,
   });
   res.end(body);
@@ -212,6 +228,69 @@ function sendError(
     error: message,
     ...(extra || {}),
   });
+}
+
+function buildSharedSecurityHeaders(): Record<string, string> {
+  return {
+    "permissions-policy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+  };
+}
+
+function buildHtmlSecurityHeaders(): Record<string, string> {
+  return {
+    "content-security-policy":
+      "default-src 'self'; base-uri 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self'",
+  };
+}
+
+function isUnsafeMethod(method: string | undefined): boolean {
+  const normalized = String(method || "GET").toUpperCase();
+  return normalized === "POST" || normalized === "PUT" || normalized === "PATCH" || normalized === "DELETE";
+}
+
+function readHeaderValue(req: http.IncomingMessage, name: string): string {
+  const raw = req.headers[name];
+  if (Array.isArray(raw)) return String(raw[0] || "").trim();
+  return String(raw || "").trim();
+}
+
+function expectedRequestOrigin(req: http.IncomingMessage): string | null {
+  const host = readHeaderValue(req, "host");
+  if (!host) return null;
+  const forwardedProto = readHeaderValue(req, "x-forwarded-proto").toLowerCase();
+  const isEncryptedSocket = Boolean(
+    req.socket && typeof req.socket === "object" && "encrypted" in req.socket && (req.socket as { encrypted?: boolean }).encrypted
+  );
+  const protocol = forwardedProto || (isEncryptedSocket ? "https" : "http");
+  return `${protocol}://${host}`;
+}
+
+function ensureSameOriginBrowserRequest(req: http.IncomingMessage): string | null {
+  if (!isUnsafeMethod(req.method)) return null;
+  const secFetchSite = readHeaderValue(req, "sec-fetch-site").toLowerCase();
+  if (secFetchSite && !["same-origin", "same-site", "none"].includes(secFetchSite)) {
+    return "Cross-site browser request blocked";
+  }
+  const expectedOrigin = expectedRequestOrigin(req);
+  if (!expectedOrigin) return null;
+  const origin = readHeaderValue(req, "origin");
+  if (origin && origin !== expectedOrigin) {
+    return "Cross-site browser request blocked";
+  }
+  const referer = readHeaderValue(req, "referer");
+  if (!origin && referer) {
+    try {
+      if (new URL(referer).origin !== expectedOrigin) {
+        return "Cross-site browser request blocked";
+      }
+    } catch {
+      return "Cross-site browser request blocked";
+    }
+  }
+  return null;
 }
 
 function readJson(req: http.IncomingMessage): Promise<unknown> {
@@ -585,15 +664,19 @@ function buildSessionHandoffUrl(input: {
   confirmationToken: string;
 }): string {
   const url = new URL(input.browserHandoffUrl);
-  url.searchParams.set("companyId", input.companyId);
-  url.searchParams.set("workspaceId", input.workspaceId);
-  url.searchParams.set("ownerEmail", input.ownerEmail);
-  url.searchParams.set("handoffToken", input.handoffToken);
+  const fragmentParams = new URLSearchParams(String(url.hash || "").replace(/^#/, ""));
+  fragmentParams.set("companyId", input.companyId);
+  fragmentParams.set("workspaceId", input.workspaceId);
+  fragmentParams.set("ownerEmail", input.ownerEmail);
+  fragmentParams.set("handoffToken", input.handoffToken);
   if (input.installerOrigin) {
-    url.searchParams.set("installerOrigin", input.installerOrigin);
+    fragmentParams.set("installerOrigin", input.installerOrigin);
+  } else {
+    fragmentParams.delete("installerOrigin");
   }
-  url.searchParams.set("installerConfirmationToken", input.confirmationToken);
-  url.searchParams.set("installerHandoff", "1");
+  fragmentParams.set("installerConfirmationToken", input.confirmationToken);
+  fragmentParams.set("installerHandoff", "1");
+  url.hash = fragmentParams.toString();
   return url.toString();
 }
 
@@ -710,21 +793,31 @@ async function createInstallerHandoffSession(
     workspaceId,
     ownerEmail: installer.ownerEmail,
   });
+  const sessionHandoffUrl = buildSessionHandoffUrl({
+    browserHandoffUrl,
+    companyId,
+    workspaceId,
+    ownerEmail: installer.ownerEmail,
+    handoffToken,
+    installerOrigin,
+    confirmationToken,
+  });
   return {
     ok: true,
     browserHandoffUrl,
-    sessionHandoffUrl: buildSessionHandoffUrl({
-      browserHandoffUrl,
-      companyId,
-      workspaceId,
-      ownerEmail: installer.ownerEmail,
-      handoffToken,
-      installerOrigin,
-      confirmationToken,
-    }),
+    sessionHandoffUrl,
     handoffTokenExpiresAt,
     confirmationExpiresAt,
     confirmationToken,
+    founderAccessKit: {
+      previewUrl: browserHandoffUrl,
+      accessUrl: sessionHandoffUrl,
+      accessMode: "one_time_founder_handoff",
+      ownerEmail: installer.ownerEmail,
+      expiresAt: handoffTokenExpiresAt,
+      nextStep:
+        "Open the founder access URL, let ChipOS complete sign-in, and continue inside the live Chip interface.",
+    },
     summary: `Prepared one-time founder handoff for ${installer.ownerEmail}. The live app will finish sign-in automatically.`,
   };
 }
@@ -816,6 +909,12 @@ export function createBootstrapInstallerHttpServer(
     try {
       if (method === "OPTIONS") {
         sendJson(res, 204, {});
+        return;
+      }
+
+      const browserRequestIntegrityError = ensureSameOriginBrowserRequest(req);
+      if (browserRequestIntegrityError) {
+        sendError(res, 403, browserRequestIntegrityError);
         return;
       }
 

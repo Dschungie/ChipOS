@@ -557,6 +557,12 @@ ChipOS now has a real local installer foundation:
 - installer CLI now enforces the same `maxSteps` ceiling (`<= 100`) and fails fast on invalid `--max-steps` values
 - installer CLI now validates `--transport` strictly (`dry-run` or `ssh`) and fails fast on invalid transport values
 - installer CLI now surfaces invalid installer-config JSON as clean founder-readable errors (no runtime stack trace dump)
+- installer CLI now fails fast on `--resume` when no checkpoint exists, preventing accidental restart-from-zero behavior
+- installer input validation now rejects unsafe `serverHost` values (whitespace or shell characters) before any SSH command is built
+- installer input validation now rejects port overrides or unbracketed IPv6 hosts (IPv6 must be bracketed)
+- installer input validation now rejects unsupported preferred languages, installer flavors, or engine auth modes
+- installer input validation now rejects non-object JSON payloads up front (with a clear error)
+- installer web resume now reloads the checkpoint before resuming and errors cleanly when no checkpoint exists
 - installer HTTP now returns explicit `400` for invalid JSON and `413` for oversized request bodies
 - installer completion state that explicitly shifts from bootstrap into live ChipOS background expansion once the first founder session is confirmed
 - installer completion state can now show mirrored live background-expansion progress, ETA, and founder-chat readiness after first-session confirmation
@@ -567,6 +573,7 @@ ChipOS now has a real local installer foundation:
 - disk mount-point validation failures now map to mount-point-specific founder resume guidance
 - resume guidance now includes parse-specific founder actions for `/etc/os-release`, `df -Pk`, `free -m`, and `node --version`
 - installer now preflights local `rsync` (for core sync) and local `curl` (for browser reachability verification) before running those steps
+- installer now preflights the local OpenSSH client (`ssh`) before password-based SSH bootstrap steps
 - missing local OpenSSH client (`ssh`) now maps to explicit founder-blocking recovery guidance
 - missing target `systemctl` now maps to explicit founder-blocking recovery guidance during service-hosting validation
 - missing local installer tools (`sshpass` / `rsync` / `curl`) now map to explicit resume guidance instead of generic founder-blocking text

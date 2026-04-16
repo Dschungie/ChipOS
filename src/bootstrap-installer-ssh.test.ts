@@ -124,13 +124,18 @@ test("ssh transport explains missing local ssh client as a founder-blocking boot
   );
   assert.ok(step);
   let callCount = 0;
+  const commands: string[] = [];
   const transport = createSshBootstrapInstallerTransport({
-    shellRunner: async () => {
+    shellRunner: async (input) => {
+      commands.push(input.command);
       callCount += 1;
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
-      return { code: 127, stdout: "", stderr: "ssh: command not found" };
+      if (callCount === 2) {
+        return { code: 1, stdout: "", stderr: "" };
+      }
+      throw new Error("validate_server_reachability execution should stop before SSH");
     },
   });
 
@@ -143,6 +148,10 @@ test("ssh transport explains missing local ssh client as a founder-blocking boot
   assert.equal(result.status, "failed");
   assert.equal(result.failureCategory, "founder_blocking");
   assert.match(result.summary, /openssh client/i);
+  assert.deepEqual(commands, [
+    "command -v sshpass >/dev/null 2>&1",
+    "command -v ssh >/dev/null 2>&1",
+  ]);
 });
 
 test("ssh transport reports missing rsync as founder-blocking before core file sync", async () => {
@@ -159,6 +168,9 @@ test("ssh transport reports missing rsync as founder-blocking before core file s
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
       if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
+      }
+      if (callCount === 3) {
         return { code: 1, stdout: "", stderr: "" };
       }
       throw new Error("install_core_app execution should stop before shell commands");
@@ -176,6 +188,7 @@ test("ssh transport reports missing rsync as founder-blocking before core file s
   assert.match(result.summary, /needs rsync on the installer machine/i);
   assert.deepEqual(commands, [
     "command -v sshpass >/dev/null 2>&1",
+    "command -v ssh >/dev/null 2>&1",
     "command -v rsync >/dev/null 2>&1",
   ]);
 });
@@ -306,6 +319,9 @@ test("ssh transport classifies transient remote failures separately from founder
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
+      }
       assert.match(input.command, /sshpass -p/);
       return {
         code: 255,
@@ -339,6 +355,9 @@ test("ssh transport treats unknown reachability failures as founder-blocking wit
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
+      }
       return {
         code: 255,
         stdout: "",
@@ -370,6 +389,9 @@ test("ssh transport explains missing node or npm as a founder-blocking bootstrap
       callCount += 1;
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
+      }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
       }
       return {
         code: 127,
@@ -403,6 +425,9 @@ test("ssh transport explains missing systemctl as a founder-blocking bootstrap p
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
+      }
       return {
         code: 127,
         stdout: "",
@@ -434,6 +459,9 @@ test("ssh transport rejects non-Ubuntu targets as founder-blocking bootstrap pre
       callCount += 1;
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
+      }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
       }
       return {
         code: 0,
@@ -468,6 +496,9 @@ test("ssh transport fails closed when Ubuntu compatibility output is unparseable
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
+      }
       return {
         code: 0,
         stdout: "ubuntu\n",
@@ -500,6 +531,9 @@ test("ssh transport tolerates banner noise before Ubuntu compatibility output", 
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
+      }
       return {
         code: 0,
         stdout:
@@ -531,6 +565,9 @@ test("ssh transport rejects low disk capacity as a founder-blocking bootstrap pr
       callCount += 1;
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
+      }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
       }
       return {
         code: 0,
@@ -568,6 +605,9 @@ test("ssh transport fails closed when disk prerequisite output is unparseable", 
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
+      }
       return {
         code: 0,
         stdout: "unexpected-df-output\n",
@@ -599,6 +639,9 @@ test("ssh transport fails closed when disk prerequisite output misses required m
       callCount += 1;
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
+      }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
       }
       return {
         code: 0,
@@ -636,6 +679,9 @@ test("ssh transport rejects low memory capacity as a founder-blocking bootstrap 
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
+      }
       return {
         code: 0,
         stdout:
@@ -671,6 +717,9 @@ test("ssh transport fails closed when memory prerequisite output is unparseable"
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
+      }
       return {
         code: 0,
         stdout:
@@ -705,6 +754,9 @@ test("ssh transport rejects old Node.js versions during service-hosting validati
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
+      }
       return {
         code: 0,
         stdout: "systemd 255 (255.4-1ubuntu8.4)\nv20.11.1\n10.2.0\n",
@@ -737,6 +789,9 @@ test("ssh transport fails closed when service-hosting output does not contain a 
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
       }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
+      }
       return {
         code: 0,
         stdout: "systemd 255 (255.4-1ubuntu8.4)\nnode 22.11.0\nnpm 10.2.0\n",
@@ -766,6 +821,9 @@ test("ssh transport explains service startup failures as founder-blocking bootst
       callCount += 1;
       if (callCount === 1) {
         return { code: 0, stdout: "/usr/bin/sshpass\n", stderr: "" };
+      }
+      if (callCount === 2) {
+        return { code: 0, stdout: "/usr/bin/ssh\n", stderr: "" };
       }
       return {
         code: 1,
@@ -806,17 +864,18 @@ test("ssh transport executes multi-command bootstrap steps through rewritten pas
   });
 
   assert.equal(result.status, "completed");
-  assert.equal(commands.length, 5);
+  assert.equal(commands.length, 6);
   assert.equal(commands[0], "command -v sshpass >/dev/null 2>&1");
-  assert.equal(commands[1], "command -v rsync >/dev/null 2>&1");
-  assert.match(commands[2] || "", /^sshpass -p '.+' ssh -o BatchMode=no -o StrictHostKeyChecking=accept-new root@203\.0\.113\.10 /);
-  assert.match(commands[3] || "", /^rsync -e '/);
-  assert.match(commands[3] || "", /sshpass -p/);
+  assert.equal(commands[1], "command -v ssh >/dev/null 2>&1");
+  assert.equal(commands[2], "command -v rsync >/dev/null 2>&1");
+  assert.match(commands[3] || "", /^sshpass -p '.+' ssh -o BatchMode=no -o StrictHostKeyChecking=accept-new root@203\.0\.113\.10 /);
+  assert.match(commands[4] || "", /^rsync -e '/);
+  assert.match(commands[4] || "", /sshpass -p/);
   assert.match(
-    commands[3] || "",
+    commands[4] || "",
     /-az --delete --exclude node_modules --exclude runtime-state --exclude \.git/
   );
-  assert.match(commands[4] || "", /^sshpass -p '.+' ssh -o BatchMode=no -o StrictHostKeyChecking=accept-new root@203\.0\.113\.10 /);
+  assert.match(commands[5] || "", /^sshpass -p '.+' ssh -o BatchMode=no -o StrictHostKeyChecking=accept-new root@203\.0\.113\.10 /);
 });
 
 test("ssh transport verifies basic task execution through the ChipOS HTTP bridge", async () => {

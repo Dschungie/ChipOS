@@ -51,6 +51,7 @@ function plan(): TaskPlan {
       primaryJurisdiction: "US",
       deploymentMode: "cloud_shared",
       defaultDataRegion: "us",
+      executionBias: "prefer_local",
       allowedProviderClasses: ["cloud"],
       requireLocalForRestrictedData: false,
       allowCrossBorderTransfer: true,
@@ -250,6 +251,60 @@ test("Runtime prefers explicit override candidates before registry resolution", 
   assert.equal(result.provider, "managed-engine-provider");
   assert.equal(result.output, "managed-output");
   assert.equal(registryCalls, 0);
+});
+
+test("Runtime passes recalled memory notes into the provider request", async () => {
+  let seenRequest: ProviderRequest | null = null;
+  const resolver: ProviderResolver = {
+    resolveCandidates: () => [
+      {
+        id: "recall-provider",
+        vendor: "approved-cloud",
+        providerClass: "cloud",
+        region: "us",
+        supportedLanes: ["inline_reflex", "local_fast", "local_strong", "codex"],
+        capabilities: ["general"],
+        priority: 0,
+        supports: () => true,
+        async execute(input) {
+          seenRequest = input;
+          return {
+            provider: "recall-provider",
+            model: "recall-model",
+            summary: "recalled",
+            output: "recalled-output",
+          };
+        },
+      },
+    ],
+    recordExecution: () => {
+      // noop
+    },
+  };
+  const runtime = new Runtime(resolver, {
+    CHIPOS_PROVIDER_MAX_ATTEMPTS: "1",
+    CHIPOS_PROVIDER_BACKOFF_MS: "0",
+  });
+  const taskPlan = plan();
+
+  const result = await runtime.execute("task_recall", request(), taskPlan, {
+    retrieval: {
+      plan: taskPlan.retrieval,
+      nodes: [],
+      experiences: [],
+      playbooks: [],
+      recallNotes: ["Promoted playbook for browser.browser_open_site: Use the known browser path first."],
+    },
+  });
+
+  assert.equal(result.success, true);
+  if (!seenRequest) {
+    assert.fail("Expected the provider request to be captured.");
+  }
+  const observedRequest = seenRequest as ProviderRequest;
+  assert.deepEqual(observedRequest.recallNotes, [
+    "Promoted playbook for browser.browser_open_site: Use the known browser path first.",
+  ]);
 });
 
 test("Runtime forwards worker session context to the provider request", async () => {

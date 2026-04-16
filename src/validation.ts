@@ -6,6 +6,7 @@ import type {
   EngineAuthMode,
   EngineConnectionStatus,
   EngineKind,
+  ExecutionBias,
   FrontierObjectiveKind,
   FrontierReviewDecision,
   FrontierShardStrategy,
@@ -24,6 +25,7 @@ import type {
 const JURISDICTIONS = new Set<Jurisdiction>(["EU", "US", "VN", "GLOBAL"]);
 const DEPLOYMENT_MODES = new Set<DeploymentMode>(["cloud_shared", "regional_private", "private_vpc", "sovereign_local"]);
 const PROVIDER_CLASSES = new Set<ProviderClass>(["cloud", "regional", "local"]);
+const EXECUTION_BIASES = new Set<ExecutionBias>(["prefer_local", "balanced", "prefer_cloud"]);
 const DATA_CLASSIFICATIONS = new Set<DataClassification>(["public", "internal", "confidential", "restricted"]);
 const API_ROLES = new Set<ApiRole>(["platform_admin", "company_admin", "company_operator", "company_reader"]);
 const HUMAN_LANGUAGES = new Set<HumanLanguage>(["en", "de", "vi"]);
@@ -210,6 +212,7 @@ export function parsePolicyPatchPayload(payload: unknown): {
   primaryJurisdiction?: Jurisdiction;
   deploymentMode?: "cloud_shared" | "regional_private" | "private_vpc" | "sovereign_local";
   defaultDataRegion?: string;
+  executionBias?: ExecutionBias;
   allowedProviderClasses?: Array<"cloud" | "regional" | "local">;
   requireLocalForRestrictedData?: boolean;
   allowCrossBorderTransfer?: boolean;
@@ -223,6 +226,7 @@ export function parsePolicyPatchPayload(payload: unknown): {
     primaryJurisdiction: optionalEnum(object.primaryJurisdiction, "primaryJurisdiction", JURISDICTIONS),
     deploymentMode: optionalEnum(object.deploymentMode, "deploymentMode", DEPLOYMENT_MODES),
     defaultDataRegion: optionalString(object.defaultDataRegion, "defaultDataRegion", 32),
+    executionBias: optionalEnum(object.executionBias, "executionBias", EXECUTION_BIASES),
     allowedProviderClasses: optionalStringArray(object.allowedProviderClasses, "allowedProviderClasses", 3, 20) as
       | ProviderClass[]
       | undefined,
@@ -588,6 +592,30 @@ export function parseSkillInstallPayload(companyId: string, payload: unknown) {
     title: source === "custom" ? optionalString(object.title, "title", 200) : undefined,
     summary: source === "custom" ? optionalString(object.summary, "summary", 500) : undefined,
     status: optionalEnum(object.status, "status", SKILL_INSTALLATION_STATUSES),
+  };
+}
+
+export function parseOpenClawSkillImportPayload(companyId: string, payload: unknown) {
+  const object = expectObject(payload, "OpenClaw skill import payload");
+  const reference = expectNonEmptyString(object.reference, "reference", 2000);
+  if (/^http:\/\//i.test(reference)) {
+    throw new ValidationError("reference must use https when importing a remote OpenClaw skill.");
+  }
+  return {
+    companyId,
+    reference,
+    packageId: optionalString(object.packageId, "packageId", 160),
+    title: optionalString(object.title, "title", 200),
+    summary: optionalString(object.summary, "summary", 500),
+  };
+}
+
+export function parseSkillAdapterReviewPayload(companyId: string, installationId: string, payload: unknown) {
+  const object = payload === undefined || payload === null ? {} : expectObject(payload, "Skill adapter review payload");
+  return {
+    companyId,
+    installationId,
+    promoteInstalled: optionalBoolean(object.promoteInstalled, "promoteInstalled") ?? true,
   };
 }
 

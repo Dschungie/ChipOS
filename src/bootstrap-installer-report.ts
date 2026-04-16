@@ -40,6 +40,9 @@ export interface BootstrapInstallerSnapshotReport {
   founderHeadline: string;
   founderMessage: string;
   founderAction: string;
+  founderAccessMode: "browser_preview_then_live_sign_in";
+  founderAccessSummary: string;
+  founderPreviewUrl?: string;
   guidanceSummary: string;
   backgroundExpansionLine: string;
   companyId: string;
@@ -203,9 +206,9 @@ function recoveryChecklistForGuidance(
     case "handoff_ready":
       return [
         handoffUrl
-          ? `Open ${handoffUrl} in the browser.`
+          ? `Open the founder preview URL at ${handoffUrl}.`
           : "Open ChipOS in the browser.",
-        `Sign in as ${snapshot.configuration.ownerEmail}.`,
+        `Sign in as ${snapshot.configuration.ownerEmail} and complete the live founder handoff.`,
         "Let ChipOS finish the remaining 25% through background expansion inside the app.",
       ];
     case "restart_recommended":
@@ -278,6 +281,11 @@ export function createBootstrapInstallerSnapshotReport(
     : blocked
       ? `Bootstrap stopped at "${blocked.title}".`
       : summary.founderMessage;
+  const founderAccessSummary = snapshot.readyForHandoff
+    ? `Founder preview is live. Sign in as ${snapshot.configuration.ownerEmail} and continue inside ChipOS while background expansion keeps running there.`
+    : handoffUrl
+      ? `ChipOS will publish founder access through ${handoffUrl} once deterministic bootstrap reaches the founder handoff.`
+      : "ChipOS will publish founder access once deterministic bootstrap reaches the founder handoff.";
 
   return {
     status: snapshot.status,
@@ -288,6 +296,9 @@ export function createBootstrapInstallerSnapshotReport(
     founderHeadline,
     founderMessage: summary.founderMessage,
     founderAction: guidance.founderAction,
+    founderAccessMode: "browser_preview_then_live_sign_in",
+    founderAccessSummary,
+    founderPreviewUrl: handoffUrl,
     guidanceSummary: guidance.summary,
     backgroundExpansionLine: summary.backgroundExpansionLine,
     companyId: deriveBootstrapInstallerCompanyId({

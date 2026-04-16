@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Architecture discussion
+    url: https://github.com/Dschungie/ChipOS/discussions
+    about: For architecture tradeoffs, questions, and product direction.
+  - name: Security report
+    url: https://github.com/Dschungie/ChipOS/security/advisories
+    about: Please report security vulnerabilities privately.

@@ -436,6 +436,16 @@ export function validateBootstrapInstallerInput(
 ): BootstrapInstallerValidationIssue[] {
   const issues: BootstrapInstallerValidationIssue[] = [];
 
+  if (!input || typeof input !== "object") {
+    issues.push({
+      code: "installer_input_invalid",
+      field: "general",
+      severity: "error",
+      message: "Installer input must be a JSON object.",
+    });
+    return issues;
+  }
+
   if (!input.serverHost?.trim()) {
     issues.push({
       code: "server_host_required",
@@ -443,6 +453,28 @@ export function validateBootstrapInstallerInput(
       severity: "error",
       message: "Server IP or domain is required for bootstrap.",
     });
+  } else {
+    const host = input.serverHost.trim();
+    const unsafeHost = /[\s`"'$&;|<>\\]/.test(host);
+    const allowedHost = /^[a-zA-Z0-9._:\-\[\]]+$/.test(host);
+    const hasBracket = host.includes("[") || host.includes("]");
+    const isBracketed =
+      host.startsWith("[") &&
+      host.endsWith("]") &&
+      host.indexOf("[") === 0 &&
+      host.lastIndexOf("]") === host.length - 1;
+    const hasColon = host.includes(":");
+    const invalidBracketUsage = hasBracket && !isBracketed;
+    const invalidColonUsage = hasColon && !isBracketed;
+    if (unsafeHost || !allowedHost || invalidBracketUsage || invalidColonUsage) {
+      issues.push({
+        code: "server_host_invalid",
+        field: "serverHost",
+        severity: "error",
+        message:
+          "Server host must be a valid hostname or IP address without spaces or shell characters. IPv6 addresses must be bracketed (for example [2001:db8::1]); port overrides are not supported.",
+      });
+    }
   }
 
   if (!input.rootPassword?.trim()) {
@@ -490,6 +522,33 @@ export function validateBootstrapInstallerInput(
       field: "ownerPassword",
       severity: "error",
       message: "Owner password must be at least 12 characters long.",
+    });
+  }
+
+  if (!["en", "de", "vi"].includes(input.preferredLanguage)) {
+    issues.push({
+      code: "preferred_language_invalid",
+      field: "preferredLanguage",
+      severity: "error",
+      message: "Preferred language must be one of: en, de, vi.",
+    });
+  }
+
+  if (!["codex", "claude"].includes(input.installerFlavor)) {
+    issues.push({
+      code: "installer_flavor_invalid",
+      field: "installerFlavor",
+      severity: "error",
+      message: "Installer flavor must be codex or claude.",
+    });
+  }
+
+  if (!["account_login", "api_key"].includes(input.engineAuthMode)) {
+    issues.push({
+      code: "engine_auth_mode_invalid",
+      field: "engineAuthMode",
+      severity: "error",
+      message: "Engine auth mode must be account_login or api_key.",
     });
   }
 
@@ -640,10 +699,10 @@ export function summarizeBootstrapInstallSnapshot(
     snapshot.steps.find((step) => step.stepId === snapshot.currentStepId) || snapshot.steps[0];
 
   const founderMessage = snapshot.readyForHandoff
-    ? "ChipOS bootstrap is complete. The browser app can hand off to background expansion now."
+    ? "ChipOS bootstrap reached founder handoff. The founder preview is ready and ChipOS can continue inside the live interface."
     : snapshot.founderCanOpenBrowser
-      ? "ChipOS is browser-ready. The founder can log in while the final bootstrap checks finish."
-      : "ChipOS is still in deterministic bootstrap. The founder should wait until browser access is ready.";
+      ? "ChipOS founder preview is reachable. The founder can prepare to sign in while the final bootstrap checks finish."
+      : "ChipOS is still in deterministic bootstrap. The founder should wait until founder preview access is ready.";
 
   return {
     status: snapshot.status,
@@ -653,6 +712,6 @@ export function summarizeBootstrapInstallSnapshot(
     currentStepTitle: currentStep ? currentStep.title : "Bootstrap planning",
     founderMessage,
     backgroundExpansionLine:
-      `${snapshot.backgroundExpansionReservedPercent}% remains reserved for post-login background expansion.`,
+      `${snapshot.backgroundExpansionReservedPercent}% remains reserved for governed expansion after founder sign-in.`,
   };
 }

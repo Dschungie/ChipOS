@@ -1,9 +1,10 @@
-import type { ExecutionResult, TaskPlan, TaskRequest, WorkerSession } from "./contracts.js";
+import type { ExecutionResult, RetrievalResult, TaskPlan, TaskRequest, WorkerSession } from "./contracts.js";
 import type { ModelProvider, ProviderResolver } from "./providers.js";
 
 export interface RuntimeExecutionOptions {
   candidateOverride?: ModelProvider[];
   workerSession?: WorkerSession | null;
+  retrieval?: RetrievalResult | null;
 }
 
 function wait(ms: number): Promise<void> {
@@ -71,6 +72,7 @@ export class Runtime {
       dataClassification: plan.dataClassification,
       policyDecision: plan.policyDecision,
       approvedCloudVendors: plan.companyPolicy.approvedCloudVendors,
+      recallNotes: options.retrieval?.recallNotes?.slice(0, 6) || [],
     };
 
     const candidates = options.candidateOverride?.length

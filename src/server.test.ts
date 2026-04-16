@@ -144,6 +144,15 @@ test("server audits missing auth and denied credential escalation attempts", asy
     const unauthorizedAgain = await jsonRequest(server.baseUrl, "/companies/c1/policy");
     assert.equal(unauthorizedAgain.status, 429);
 
+    const invalidApiKey = await jsonRequest(server.baseUrl, "/companies/c1/policy", {
+      apiKey: "bad-key-1",
+    });
+    assert.equal(invalidApiKey.status, 401);
+    const invalidApiKeyRotated = await jsonRequest(server.baseUrl, "/companies/c1/policy", {
+      apiKey: "bad-key-2",
+    });
+    assert.equal(invalidApiKeyRotated.status, 429);
+
     const issueAdmin = await jsonRequest(server.baseUrl, "/companies/c1/credentials", {
       method: "POST",
       apiKey: "test-bootstrap-key",
@@ -197,6 +206,11 @@ test("server serves the built-in ChipOS web app shell and assets without API aut
     const html = await fetch(`${server.baseUrl}/`);
     assert.equal(html.status, 200);
     assert.match(String(html.headers.get("content-type")), /text\/html/);
+    assert.equal(html.headers.get("cache-control"), "no-store");
+    assert.equal(html.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(html.headers.get("x-frame-options"), "DENY");
+    assert.equal(html.headers.get("referrer-policy"), "no-referrer");
+    assert.match(String(html.headers.get("content-security-policy") || ""), /default-src 'self'/i);
     const htmlBody = await html.text();
     assert.match(htmlBody, /Talk to your server and let ChipOS turn it into company software/i);
     assert.match(htmlBody, /src="\/app\.js"/i);
@@ -207,6 +221,8 @@ test("server serves the built-in ChipOS web app shell and assets without API aut
     const script = await fetch(`${server.baseUrl}/app.js`);
     assert.equal(script.status, 200);
     assert.match(String(script.headers.get("content-type")), /text\/javascript/);
+    assert.equal(script.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(script.headers.get("x-frame-options"), "DENY");
     const scriptBody = await script.text();
     assert.match(scriptBody, /chat\/bootstrap/i);
     assert.match(scriptBody, /General/i);
@@ -216,6 +232,8 @@ test("server serves the built-in ChipOS web app shell and assets without API aut
     const css = await fetch(`${server.baseUrl}/app.css`);
     assert.equal(css.status, 200);
     assert.match(String(css.headers.get("content-type")), /text\/css/);
+    assert.equal(css.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(css.headers.get("x-frame-options"), "DENY");
     const cssBody = await css.text();
     assert.match(cssBody, /page-shell/i);
     assert.match(cssBody, /workspace-grid/i);
@@ -267,6 +285,9 @@ test("server lets the configured owner log in with email and password and receiv
     assert.equal(loginBody.credential.role, "company_admin");
     assert.equal(loginBody.sessionMode, "cookie");
     assert.match(cookieHeader, /chipos_session=session_/i);
+    assert.match(cookieHeader, /HttpOnly/i);
+    assert.match(cookieHeader, /SameSite=Strict/i);
+    assert.ok(sessionValue.length >= "session_".length + 24);
     assert.equal(sessionValue.startsWith("chipos_"), false);
 
     const whoamiResponse = await fetch(`${server.baseUrl}/auth/whoami`, {
@@ -369,6 +390,7 @@ test("server can bridge installer handoff into a real owner browser session", as
     };
     assert.equal(handoffBody.owner.email, "founder@example.com");
     assert.match(handoffBody.handoffToken, /^handoff_/);
+    assert.ok(handoffBody.handoffToken.length >= "handoff_".length + 24);
     assert.match(handoffBody.expiresAt, /^\d{4}-\d{2}-\d{2}T/);
 
     const exchangeResponse = await fetch(`${server.baseUrl}/auth/handoff/exchange`, {
@@ -409,6 +431,101 @@ test("server can bridge installer handoff into a real owner browser session", as
       }),
     });
     assert.equal(secondExchange.status, 401);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("server rejects cross-site browser POSTs before mutating founder auth or session state", async () => {
+  const server = await startServer();
+  try {
+    const owner = await jsonRequest(server.baseUrl, "/companies/c5csrf/owner", {
+      method: "PUT",
+      apiKey: "test-bootstrap-key",
+      body: {
+        email: "founder@example.com",
+        preferredLanguage: "en",
+        password: "founder-secret",
+      },
+    });
+    assert.equal(owner.status, 200);
+
+    const crossSiteLogin = await fetch(`${server.baseUrl}/companies/c5csrf/owner/login`, {
+      method: "POST",
+      headers: {
+        origin: "https://evil.example",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        email: "founder@example.com",
+        password: "founder-secret",
+      }),
+    });
+    assert.equal(crossSiteLogin.status, 403);
+    assert.equal(((await crossSiteLogin.json()) as { error: string }).error, "Cross-site browser request blocked");
+
+    const loginResponse = await fetch(`${server.baseUrl}/companies/c5csrf/owner/login`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        email: "founder@example.com",
+        password: "founder-secret",
+      }),
+    });
+    assert.equal(loginResponse.status, 200);
+    const sessionCookie = String(loginResponse.headers.get("set-cookie") || "").split(";")[0] || "";
+
+    const crossSiteMutation = await fetch(`${server.baseUrl}/companies/c5csrf/engines`, {
+      method: "PUT",
+      headers: {
+        cookie: sessionCookie,
+        "content-type": "application/json",
+        "sec-fetch-site": "cross-site",
+      },
+      body: JSON.stringify({
+        installerFlavor: "codex",
+        kind: "codex",
+        authMode: "account_login",
+        status: "connected",
+        accountLabel: "founder@openai",
+      }),
+    });
+    assert.equal(crossSiteMutation.status, 403);
+    assert.equal(((await crossSiteMutation.json()) as { error: string }).error, "Cross-site browser request blocked");
+  } finally {
+    await server.stop();
+  }
+});
+
+test("server rate limits repeated invalid owner handoff exchanges from the same source", async () => {
+  const server = await startServer({
+    CHIPOS_AUTH_MAX_FAILURES: "2",
+    CHIPOS_AUTH_WINDOW_MS: "60000",
+  });
+  try {
+    const firstExchange = await fetch(`${server.baseUrl}/auth/handoff/exchange`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        handoffToken: "handoff_invalid_one",
+      }),
+    });
+    assert.equal(firstExchange.status, 401);
+
+    const secondExchange = await fetch(`${server.baseUrl}/auth/handoff/exchange`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        handoffToken: "handoff_invalid_two",
+      }),
+    });
+    assert.equal(secondExchange.status, 429);
   } finally {
     await server.stop();
   }
@@ -678,6 +795,46 @@ test("server preserves auth rate limits across restart when using durable limite
   } finally {
     await secondServer.stop();
     rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("server reads and updates company execution bias policy", async () => {
+  const server = await startServer();
+  try {
+    const issueAdmin = await jsonRequest(server.baseUrl, "/companies/c9/credentials", {
+      method: "POST",
+      apiKey: "test-bootstrap-key",
+      body: {
+        role: "company_admin",
+        label: "company admin",
+      },
+    });
+    assert.equal(issueAdmin.status, 201);
+    const adminKey = String((issueAdmin.body as { apiKey: string }).apiKey);
+
+    const initial = await jsonRequest(server.baseUrl, "/companies/c9/policy", {
+      apiKey: adminKey,
+    });
+    assert.equal(initial.status, 200);
+    assert.equal((initial.body as { executionBias: string }).executionBias, "prefer_local");
+
+    const updated = await jsonRequest(server.baseUrl, "/companies/c9/policy", {
+      method: "PUT",
+      apiKey: adminKey,
+      body: {
+        executionBias: "prefer_cloud",
+      },
+    });
+    assert.equal(updated.status, 200);
+    assert.equal((updated.body as { executionBias: string }).executionBias, "prefer_cloud");
+
+    const reread = await jsonRequest(server.baseUrl, "/companies/c9/policy", {
+      apiKey: adminKey,
+    });
+    assert.equal(reread.status, 200);
+    assert.equal((reread.body as { executionBias: string }).executionBias, "prefer_cloud");
+  } finally {
+    await server.stop();
   }
 });
 
@@ -1930,6 +2087,11 @@ test("server exposes and updates structured background setup progress for a work
     assert.equal(setup.status, 200);
     const setupBody = setup.body as {
       plan: { percentComplete: number; status: string };
+      glyphState: {
+        protectedBase: { state: string };
+        companyLayer: { state: string };
+        movement: { state: string };
+      };
       steps: Array<{
         setupStepId: string;
         kind: string;
@@ -1941,6 +2103,9 @@ test("server exposes and updates structured background setup progress for a work
       }>;
     };
     assert.equal(setupBody.plan.status, "running");
+    assert.equal(setupBody.glyphState.protectedBase.state, "active");
+    assert.equal(setupBody.glyphState.companyLayer.state, "expanding");
+    assert.equal(setupBody.glyphState.movement.state, "running");
     assert.equal(
       setupBody.steps.some(
         (step) =>
@@ -2559,6 +2724,76 @@ test("server skill install runner automatically completes queued official starte
   }
 });
 
+test("server can review and promote an imported OpenClaw skill adapter", async () => {
+  const server = await startServer();
+  const tempDir = path.join(os.tmpdir(), `chipos-openclaw-server-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  mkdirSync(tempDir, { recursive: true });
+  writeFileSync(
+    path.join(tempDir, "SKILL.md"),
+    [
+      "---",
+      "name: Browser Intake",
+      "description: Browser workflow for intake forms.",
+      "---",
+      "",
+      "# Browser Intake",
+      "",
+      "Use browser automation for intake forms.",
+      "",
+    ].join("\n"),
+    "utf8"
+  );
+  writeFileSync(
+    path.join(tempDir, "manifest.yaml"),
+    [
+      "version: 1.0.0",
+      "entrypoint: dist/index.js",
+      "required_permissions:",
+      "  - browser:use",
+    ].join("\n"),
+    "utf8"
+  );
+  try {
+    const imported = await jsonRequest(server.baseUrl, "/companies/c5openclaw/skills/import/openclaw", {
+      method: "POST",
+      apiKey: "test-bootstrap-key",
+      body: {
+        reference: tempDir,
+      },
+    });
+    assert.equal(imported.status, 201);
+    const installationId = String((imported.body as { installationId: string }).installationId);
+
+    const reviewed = await jsonRequest(
+      server.baseUrl,
+      `/companies/c5openclaw/skills/${installationId}/review-adapter`,
+      {
+        method: "POST",
+        apiKey: "test-bootstrap-key",
+        body: {
+          promoteInstalled: true,
+        },
+      }
+    );
+    assert.equal(reviewed.status, 200);
+    const body = reviewed.body as {
+      status: string;
+      externalMetadata?: {
+        runtimeStatus?: string;
+        adapterReviewStatus?: string;
+        mappedAppId?: string;
+      };
+    };
+    assert.equal(body.status, "installed");
+    assert.equal(body.externalMetadata?.runtimeStatus, "compatible_metadata_only");
+    assert.equal(body.externalMetadata?.adapterReviewStatus, "compatible");
+    assert.equal(body.externalMetadata?.mappedAppId, "browser");
+  } finally {
+    await server.stop();
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test("server can pause setup progress for a workspace", async () => {
   const server = await startServer({
     CHIPOS_LOCAL_VENDOR: "ollama",
@@ -2644,6 +2879,7 @@ test("server exposes onboarding state and can activate a project into the Genera
       nextActions: Array<{ kind: string }>;
     };
     assert.match(beforeBody.message, /ChipOS laeuft/i);
+    assert.match(beforeBody.message, /bevorzugt lokal/i);
     assert.equal(beforeBody.discoveredProjects.some((entry) => entry.rootPath === projectRoot), true);
     assert.equal(beforeBody.hasMoreDiscoveredProjects, false);
     assert.equal(beforeBody.nextActions.some((entry) => entry.kind === "create_project"), true);
@@ -2743,6 +2979,30 @@ test("server exposes a unified chat bootstrap for the active General channel", a
       },
     });
     assert.equal(engine.status, 200);
+    const localFastEngine = await jsonRequest(server.baseUrl, "/companies/c62/engines", {
+      method: "PUT",
+      apiKey: "test-bootstrap-key",
+      body: {
+        installerFlavor: "codex",
+        kind: "local_small",
+        authMode: "account_login",
+        status: "connected",
+        accountLabel: "Local fast runtime",
+      },
+    });
+    assert.equal(localFastEngine.status, 200);
+    const localStrongEngine = await jsonRequest(server.baseUrl, "/companies/c62/engines", {
+      method: "PUT",
+      apiKey: "test-bootstrap-key",
+      body: {
+        installerFlavor: "codex",
+        kind: "local_strong",
+        authMode: "account_login",
+        status: "installing",
+        accountLabel: "Local strong runtime",
+      },
+    });
+    assert.equal(localStrongEngine.status, 200);
 
     const recovery = await jsonRequest(server.baseUrl, "/companies/c62/recovery", {
       method: "PUT",
@@ -2797,6 +3057,7 @@ test("server exposes a unified chat bootstrap for the active General channel", a
       operatingMode: string;
       channel: { boundProjectId: string } | null;
       project: { projectId: string; label: string } | null;
+      engines: Array<{ kind: string; status: string }>;
       workerSession: { backend: string } | null;
       messages: Array<{ role: string }>;
       hasOlderMessages: boolean;
@@ -2807,6 +3068,8 @@ test("server exposes a unified chat bootstrap for the active General channel", a
     assert.equal(body.operatingMode, "local_fallback");
     assert.equal(body.channel?.boundProjectId, projectId);
     assert.equal(body.project?.projectId, projectId);
+    assert.equal(body.engines.some((entry) => entry.kind === "local_small" && entry.status === "connected"), true);
+    assert.equal(body.engines.some((entry) => entry.kind === "local_strong" && entry.status === "installing"), true);
     assert.equal(body.workerSession?.backend, "local_model");
     assert.equal(body.messages.length, 4);
     assert.equal(body.hasOlderMessages, false);
@@ -3139,6 +3402,7 @@ test("server pages channel messages and worker sessions for an active channel", 
     assert.equal(taskDetail.status, 200);
     const taskDetailBody = taskDetail.body as {
       task: { taskId: string; status: string; request: { input: { text: string } } };
+      glyphState: { becoming: { stage: string }; consent: { state: string }; return: { state: string } };
       workerSession: { workerSessionId: string } | null;
       messages: Array<{ role: string; body: string }>;
       auditEvents: Array<{ targetId?: string; action: string }>;
@@ -3146,6 +3410,9 @@ test("server pages channel messages and worker sessions for an active channel", 
     assert.equal(taskDetailBody.task.taskId, (thirdTask.body as { taskId: string }).taskId);
     assert.equal(taskDetailBody.task.status, "completed");
     assert.equal(taskDetailBody.task.request.input.text, "Third founder update.");
+    assert.equal(taskDetailBody.glyphState.becoming.stage, "recursive_return");
+    assert.equal(taskDetailBody.glyphState.consent.state, "not_required");
+    assert.equal(taskDetailBody.glyphState.return.state, "returned");
     assert.equal(Boolean(taskDetailBody.workerSession?.workerSessionId), true);
     assert.equal(taskDetailBody.messages.length >= 1, true);
     assert.equal(taskDetailBody.auditEvents.length >= 1, true);
