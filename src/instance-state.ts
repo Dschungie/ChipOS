@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type {
   Channel,
   ChannelMessage,
@@ -49,11 +50,11 @@ function nowIso(): string {
 }
 
 function makeId(prefix: string): string {
-  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${crypto.randomBytes(16).toString("hex")}`;
 }
 
 function makeBackendSessionId(backend: WorkerSession["backend"]): string {
-  return `${backend}_session_${Math.random().toString(36).slice(2, 10)}`;
+  return `${backend}_session_${crypto.randomBytes(16).toString("hex")}`;
 }
 
 function workerSessionStatusRank(status: WorkerSession["status"]): number {
@@ -925,7 +926,11 @@ export class InstanceStateStore {
   }
 
   getPrimaryEngineConnection(companyId: string): EngineConnection | null {
-    return this.listEngineConnections(companyId)[0] || null;
+    return (
+      this.listEngineConnections(companyId).find(
+        (entry) => entry.kind === "codex" || entry.kind === "claude_code"
+      ) || null
+    );
   }
 
   upsertSkillInstallation(

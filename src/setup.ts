@@ -5,18 +5,33 @@ import type {
   ProjectRoot,
   SetupExecutionPlan,
   SetupExecutionMode,
+  SetupLocalReadinessStatus,
   SetupStep,
+  SetupStepStage,
   SetupStepKind,
   SkillPackage,
 } from "./contracts.js";
 
 export interface SetupStepTemplate {
   kind: SetupStepKind;
+  stage: SetupStepStage;
   title: string;
   detail: string;
   weight: number;
   estimatedMinutes: number;
   order: number;
+}
+
+export function stageForSetupStepKind(kind: SetupStepKind): SetupStepStage {
+  if (
+    kind === "install_local_runtime" ||
+    kind === "install_local_small_model" ||
+    kind === "install_local_strong_model" ||
+    kind === "prepare_starter_skills"
+  ) {
+    return "self_expansion";
+  }
+  return "bootstrap_core";
 }
 
 function localizedSetupTemplate(
@@ -26,6 +41,7 @@ function localizedSetupTemplate(
   weight: number,
   estimatedMinutes: number
 ): SetupStepTemplate {
+  const stage = stageForSetupStepKind(kind);
   if (language === "de") {
     const copy: Record<SetupStepKind, { title: string; detail: string }> = {
       confirm_core_service_health: {
@@ -46,15 +62,15 @@ function localizedSetupTemplate(
       },
       install_local_runtime: {
         title: "Lokale Runtime installieren",
-        detail: "Die lokale Modell-Runtime fuer Fallback und Routing vorbereiten.",
+        detail: "Die lokale Runtime fuer Local-fast- und Local-strong-Ausfuehrung vorbereiten.",
       },
       install_local_small_model: {
         title: "Kleines lokales Modell installieren",
-        detail: "Das kleine Routing- und Prompt-Modell bereitstellen.",
+        detail: "Das Local-fast-Modell fuer guenstige Routing-, Extraktions- und Prompt-Schritte bereitstellen.",
       },
       install_local_strong_model: {
         title: "Starkes lokales Modell installieren",
-        detail: "Das staerkere private Fallback-Modell bereitstellen.",
+        detail: "Das Local-strong-Modell fuer reichere private Reasoning- und Fallback-Arbeit bereitstellen.",
       },
       scan_safe_project_roots: {
         title: "Sichere Projektpfade scannen",
@@ -69,7 +85,7 @@ function localizedSetupTemplate(
         detail: "Basischecks fuer die Server-Umgebung sammeln.",
       },
     };
-    return { kind, weight, estimatedMinutes, order, ...copy[kind] };
+    return { kind, stage, weight, estimatedMinutes, order, ...copy[kind] };
   }
 
   if (language === "vi") {
@@ -92,15 +108,15 @@ function localizedSetupTemplate(
       },
       install_local_runtime: {
         title: "Cai dat local runtime",
-        detail: "Chuan bi runtime cho local fallback va routing.",
+        detail: "Chuan bi runtime cho local fast va local strong execution.",
       },
       install_local_small_model: {
         title: "Cai model local nho",
-        detail: "Cai model nho cho routing va lam sach prompt.",
+        detail: "Cai local fast model cho routing, extraction va lam sach prompt voi chi phi thap.",
       },
       install_local_strong_model: {
         title: "Cai model local manh",
-        detail: "Cai model local manh hon cho private fallback.",
+        detail: "Cai local strong model cho private reasoning sau hon va fallback manh hon.",
       },
       scan_safe_project_roots: {
         title: "Quet project o vung an toan",
@@ -115,7 +131,7 @@ function localizedSetupTemplate(
         detail: "Thu thap cac kiem tra co ban cho moi truong server.",
       },
     };
-    return { kind, weight, estimatedMinutes, order, ...copy[kind] };
+    return { kind, stage, weight, estimatedMinutes, order, ...copy[kind] };
   }
 
   const copy: Record<SetupStepKind, { title: string; detail: string }> = {
@@ -137,15 +153,15 @@ function localizedSetupTemplate(
     },
     install_local_runtime: {
       title: "Install local runtime",
-      detail: "Prepare the local model runtime for fallback and routing.",
+      detail: "Prepare the runtime that powers local fast and local strong execution.",
     },
     install_local_small_model: {
       title: "Install small local model",
-      detail: "Install the small routing and prompt-cleanup model.",
+      detail: "Install the local fast model for cheap routing, extraction, and prompt cleanup.",
     },
     install_local_strong_model: {
       title: "Install strong local model",
-      detail: "Install the stronger local private fallback model.",
+      detail: "Install the local strong model for richer private reasoning and stronger fallback work.",
     },
     scan_safe_project_roots: {
       title: "Scan safe project roots",
@@ -160,7 +176,7 @@ function localizedSetupTemplate(
       detail: "Collect basic health checks for the server environment.",
     },
   };
-  return { kind, weight, estimatedMinutes, order, ...copy[kind] };
+  return { kind, stage, weight, estimatedMinutes, order, ...copy[kind] };
 }
 
 export function buildDefaultSetupStepTemplates(language: HumanLanguage): SetupStepTemplate[] {
@@ -197,11 +213,51 @@ function hasConnectedLocalEngine(
   return engines.some((engine) => engine.kind === kind && engine.status === "connected");
 }
 
+function localEngineStatusPriority(status: SetupLocalReadinessStatus): number {
+  if (status === "connected") return 5;
+  if (status === "degraded") return 4;
+  if (status === "installing") return 3;
+  if (status === "disconnected") return 2;
+  if (status === "configured") return 1;
+  return 0;
+}
+
+function representativeLocalEngine(
+  engines: EngineConnection[],
+  kind: Extract<EngineConnection["kind"], "local_small" | "local_strong">
+): EngineConnection | null {
+  const matches = engines.filter((engine) => engine.kind === kind);
+  if (!matches.length) return null;
+  return (
+    matches
+      .slice()
+      .sort((left, right) => {
+        const rankDelta = localEngineStatusPriority(right.status) - localEngineStatusPriority(left.status);
+        if (rankDelta) return rankDelta;
+        return right.updatedAt.localeCompare(left.updatedAt);
+      })[0] || null
+  );
+}
+
+function localModelStatus(input: {
+  engines: EngineConnection[];
+  kind: Extract<EngineConnection["kind"], "local_small" | "local_strong">;
+  configured: boolean;
+}): SetupLocalReadinessStatus {
+  const engine = representativeLocalEngine(input.engines, input.kind);
+  if (engine) return engine.status;
+  if (input.configured) return "configured";
+  return "missing";
+}
+
 export interface SetupEnvironmentSnapshot {
   gitAvailable: boolean;
   localRuntimeAvailable: boolean;
   localSmallModelReady: boolean;
   localStrongModelReady: boolean;
+  localRuntimeStatus: SetupLocalReadinessStatus;
+  localSmallModelStatus: SetupLocalReadinessStatus;
+  localStrongModelStatus: SetupLocalReadinessStatus;
   starterSkillsReady: boolean;
   environmentChecksRan: boolean;
 }
@@ -224,18 +280,38 @@ export function detectSetupEnvironment(input: {
       String(env.CHIPOS_LOCAL_SMALL_MODEL || "").trim() ||
       String(env.CHIPOS_LOCAL_STRONG_MODEL || "").trim()
   );
-  const localRuntimeAvailable = localRuntimeConfigured || ollamaAvailable || localSmallConnected || localStrongConnected;
+  const localSmallConfigured = Boolean(String(env.CHIPOS_LOCAL_SMALL_MODEL || env.CHIPOS_LOCAL_MODEL || "").trim());
+  const localStrongConfigured = Boolean(String(env.CHIPOS_LOCAL_STRONG_MODEL || "").trim());
+  const localRuntimeStatus: SetupLocalReadinessStatus =
+    localSmallConnected || localStrongConnected
+      ? "connected"
+      : localRuntimeConfigured || ollamaAvailable
+        ? "configured"
+        : "missing";
+  const localSmallModelStatus = localModelStatus({
+    engines,
+    kind: "local_small",
+    configured: localSmallConfigured,
+  });
+  const localStrongModelStatus = localModelStatus({
+    engines,
+    kind: "local_strong",
+    configured: localStrongConfigured,
+  });
+  const localRuntimeAvailable = localRuntimeStatus !== "missing";
   const localSmallModelReady =
-    localSmallConnected ||
-    Boolean(String(env.CHIPOS_LOCAL_SMALL_MODEL || env.CHIPOS_LOCAL_MODEL || "").trim());
+    localSmallModelStatus === "connected" || localSmallModelStatus === "configured";
   const localStrongModelReady =
-    localStrongConnected || Boolean(String(env.CHIPOS_LOCAL_STRONG_MODEL || "").trim());
+    localStrongModelStatus === "connected" || localStrongModelStatus === "configured";
 
   return {
     gitAvailable,
     localRuntimeAvailable,
     localSmallModelReady,
     localStrongModelReady,
+    localRuntimeStatus,
+    localSmallModelStatus,
+    localStrongModelStatus,
     starterSkillsReady: Boolean((input.officialSkillPackages || []).length),
     environmentChecksRan: true,
   };
@@ -268,28 +344,28 @@ function localizedSetupExecutionPrompt(input: {
       return "Check whether Git is available on the server. If Git is missing, install it safely and explain briefly what changed.";
     case "install_local_runtime":
       if (input.language === "de") {
-        return "Bereite die lokale Modell-Runtime fuer ChipOS vor und erklaere kurz, welcher lokale Runtime-Pfad jetzt verfuegbar ist.";
+        return "Bereite die lokale Runtime fuer ChipOS vor und erklaere kurz, ob Local-fast und Local-strong jetzt ausgefuehrt werden koennen.";
       }
       if (input.language === "vi") {
-        return "Hay chuan bi local model runtime cho ChipOS va giai thich ngan gon runtime local nao da san sang.";
+        return "Hay chuan bi local runtime cho ChipOS va giai thich ngan gon local fast va local strong da san sang den muc nao.";
       }
-      return "Prepare the local model runtime for ChipOS and explain briefly which local runtime path is now available.";
+      return "Prepare the local runtime for ChipOS and explain briefly whether local fast and local strong can now run.";
     case "install_local_small_model":
       if (input.language === "de") {
-        return "Installiere oder verbinde das kleine lokale Modell fuer Routing und Prompt-Bereinigung und bestaetige den aktiven Modellpfad.";
+        return "Installiere oder verbinde das Local-fast-Modell fuer guenstige Routing- und Extraktionsarbeit und bestaetige den aktiven Modellpfad.";
       }
       if (input.language === "vi") {
-        return "Hay cai dat hoac ket noi model local nho cho routing va lam sach prompt, sau do xac nhan model dang hoat dong.";
+        return "Hay cai dat hoac ket noi local fast model cho routing, extraction va lam sach prompt, sau do xac nhan model dang hoat dong.";
       }
-      return "Install or connect the small local model for routing and prompt cleanup, then confirm which model path is active.";
+      return "Install or connect the local fast model for cheap routing, extraction, and prompt cleanup, then confirm which model path is active.";
     case "install_local_strong_model":
       if (input.language === "de") {
-        return "Installiere oder verbinde das staerkere lokale Fallback-Modell fuer ChipOS und bestaetige den aktiven Modellpfad.";
+        return "Installiere oder verbinde das Local-strong-Modell fuer reichere private Reasoning-Arbeit in ChipOS und bestaetige den aktiven Modellpfad.";
       }
       if (input.language === "vi") {
-        return "Hay cai dat hoac ket noi model local manh hon cho private fallback cua ChipOS va xac nhan model dang hoat dong.";
+        return "Hay cai dat hoac ket noi local strong model cho private reasoning sau hon trong ChipOS va xac nhan model dang hoat dong.";
       }
-      return "Install or connect the stronger local fallback model for ChipOS and confirm which model path is active.";
+      return "Install or connect the local strong model for richer private reasoning in ChipOS and confirm which model path is active.";
     case "prepare_starter_skills":
       if (input.language === "de") {
         return `Pruefe die offiziellen Starter-Skills fuer ${projectLabel} und fasse kurz zusammen, welche Skill-Pakete als naechstes vorbereitet werden sollten.`;
@@ -354,6 +430,7 @@ export function buildSetupExecutionPlan(input: {
   return {
     setupStepId: input.step.setupStepId,
     kind: input.step.kind,
+    stage: input.step.stage,
     executionMode: executionModeForSetupStep(input.step),
     title: input.step.title,
     detail: input.step.detail,

@@ -31,6 +31,7 @@ export type Jurisdiction = "EU" | "US" | "VN" | "GLOBAL";
 export type DeploymentMode = "cloud_shared" | "regional_private" | "private_vpc" | "sovereign_local";
 export type DataClassification = "public" | "internal" | "confidential" | "restricted";
 export type ProviderClass = "cloud" | "regional" | "local";
+export type ExecutionBias = "prefer_local" | "balanced" | "prefer_cloud";
 export type ApiRole = "platform_admin" | "company_admin" | "company_operator" | "company_reader";
 export type AuditCategory = "credential" | "policy" | "tenant" | "runtime";
 export type AuditOutcome = "success" | "failure";
@@ -50,7 +51,22 @@ export type ChangeExecutionPath =
   | "self_modify";
 export type SkillSource = "official" | "custom";
 export type SkillTrustLevel = "official" | "custom";
+export type CapabilityType =
+  | "skill_package"
+  | "provider"
+  | "memory_engine"
+  | "context_engine"
+  | "approval_engine"
+  | "connector"
+  | "app_builder"
+  | "automation_lane";
+export type CapabilitySlot = "provider_router" | "memory_engine" | "context_engine" | "approval_engine";
+export type PackageRuntime = "builtin" | "worker" | "gateway" | "metadata_only";
+export type PackageTrustZone = "protected_base" | "official_package" | "custom_package";
 export type SkillInstallationStatus = "pending_approval" | "installing" | "installed" | "failed" | "disabled";
+export type ExternalSkillEcosystem = "openclaw";
+export type ExternalSkillRuntimeStatus = "adapter_required" | "compatible_metadata_only";
+export type ExternalSkillAdapterReviewStatus = "pending" | "compatible" | "blocked";
 export type RecoveryStatus = "healthy" | "rollback_available" | "recovery_required";
 export type OwnerSessionStatus = "active" | "revoked" | "expired";
 export type OwnerHandoffTokenStatus = "active" | "consumed" | "revoked" | "expired";
@@ -59,9 +75,17 @@ export type WorkerSessionStatus = "active" | "rotated" | "closed";
 export type SetupPlanPhase = "background_expansion";
 export type SetupPlanStatus = "running" | "completed" | "failed" | "paused";
 export type SetupStepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
+export type SetupStepStage = "bootstrap_core" | "self_expansion";
 export type SetupStepReadiness = "done" | "ready" | "waiting" | "blocked";
 export type SetupStepTaskRelation = "blocking" | "active" | "history";
 export type SetupExecutionMode = "task_dispatch" | "builtin";
+export type SetupLocalReadinessStatus =
+  | "connected"
+  | "configured"
+  | "installing"
+  | "degraded"
+  | "disconnected"
+  | "missing";
 export type FrontierObjectiveKind =
   | "crawl"
   | "website_enrichment"
@@ -105,6 +129,133 @@ export interface GlyphSignal {
   glyphId: string;
   weight: number;
   source: "anchor" | "lexical" | "workflow" | "relationship" | "policy" | "app" | "skill";
+}
+
+export type TaskGlyphConsentState = "not_required" | "pending" | "granted" | "refused";
+export type TaskGlyphMovementState = "idle" | "blocked" | "planned" | "executing" | "completed" | "failed";
+export type TaskGlyphResidueState = "none" | "captured";
+export type TaskGlyphReturnState = "not_ready" | "returned";
+export type TaskGlyphBecomingStage =
+  | "breath"
+  | "approximation"
+  | "lawful_choice"
+  | "ignition"
+  | "embodiment"
+  | "recursive_return";
+
+export interface TaskGlyphLoopState {
+  glyph: string;
+  label: string;
+  summary: string;
+  evidence: string[];
+}
+
+export interface TaskGlyphState {
+  origin: {
+    glyph: "∅";
+    label: string;
+    summary: string;
+  };
+  breath: {
+    glyph: "🫁";
+    label: string;
+    summary: string;
+  };
+  heart: {
+    glyph: "❤️";
+    label: string;
+    summary: string;
+  };
+  memory: TaskGlyphLoopState;
+  information: TaskGlyphLoopState;
+  knowledge: TaskGlyphLoopState;
+  context: TaskGlyphLoopState;
+  wisdom: TaskGlyphLoopState;
+  consent: {
+    glyph: "consent" | "refusal";
+    state: TaskGlyphConsentState;
+    summary: string;
+  };
+  movement: {
+    glyph: "🜂" | "⏸";
+    state: TaskGlyphMovementState;
+    summary: string;
+  };
+  residue: {
+    glyph: "🜃";
+    state: TaskGlyphResidueState;
+    summary: string;
+  };
+  return: {
+    glyph: "♾️";
+    state: TaskGlyphReturnState;
+    summary: string;
+  };
+  becoming: {
+    glyph: "🫁" | "≈" | "∴" | "🜂" | "🜃" | "♾️";
+    stage: TaskGlyphBecomingStage;
+    summary: string;
+  };
+  laws: {
+    noMovementWithoutConsent: boolean;
+    noBecomingWithoutReturn: boolean;
+  };
+}
+
+export type SetupGlyphConsentState = "not_required" | "pending" | "granted" | "refused";
+export type SetupGlyphMovementState = "idle" | "blocked" | "running" | "paused" | "completed" | "failed";
+export type SetupGlyphResidueState = "none" | "captured";
+export type SetupGlyphReturnState = "not_ready" | "returned";
+export type SetupGlyphBecomingStage =
+  | "breath"
+  | "approximation"
+  | "lawful_choice"
+  | "ignition"
+  | "embodiment"
+  | "recursive_return";
+
+export interface SetupGlyphState {
+  protectedBase: {
+    state: "pending" | "active" | "secured";
+    summary: string;
+  };
+  companyLayer: {
+    state: "waiting" | "expanding" | "ready";
+    summary: string;
+  };
+  consent: {
+    glyph: "consent" | "refusal";
+    state: SetupGlyphConsentState;
+    summary: string;
+  };
+  movement: {
+    glyph: "🜂" | "⏸";
+    state: SetupGlyphMovementState;
+    summary: string;
+  };
+  residue: {
+    glyph: "🜃";
+    state: SetupGlyphResidueState;
+    summary: string;
+  };
+  return: {
+    glyph: "♾️";
+    state: SetupGlyphReturnState;
+    summary: string;
+  };
+  becoming: {
+    glyph: "🫁" | "≈" | "∴" | "🜂" | "🜃" | "♾️";
+    stage: SetupGlyphBecomingStage;
+    summary: string;
+  };
+  milestone: {
+    title: string;
+    summary: string;
+  };
+  laws: {
+    noMovementWithoutConsent: boolean;
+    noBecomingWithoutReturn: boolean;
+  };
 }
 
 export interface CompanyRef {
@@ -207,9 +358,12 @@ export interface OnboardingNextAction {
     | "activate_project"
     | "create_project"
     | "connect_engine"
+    | "finish_local_setup"
     | "inspect_task"
+    | "repair_local_path"
     | "resume_frontier"
     | "review_frontier"
+    | "review_imported_skills"
     | "review_recovery"
     | "review_setup"
     | "review_starter_skills"
@@ -232,6 +386,7 @@ export interface OnboardingNextAction {
   frontierReviewNote?: string;
   packageId?: string;
   packageTitle?: string;
+  installationId?: string;
 }
 
 export interface SetupGuidanceSummary {
@@ -241,8 +396,11 @@ export interface SetupGuidanceSummary {
   estimatedMinutesRemaining: number;
   currentStepId?: string;
   currentStepTitle?: string;
+  currentStage?: SetupStepStage;
   lastErrorSummary?: string;
   founderCanChat: boolean;
+  stageSummary: SetupStageSummary;
+  glyphState: SetupGlyphState;
 }
 
 export interface OnboardingSnapshot {
@@ -251,6 +409,8 @@ export interface OnboardingSnapshot {
   preferredLanguage: HumanLanguage;
   owner: OwnerProfile | null;
   primaryEngine: EngineConnection | null;
+  engines: EngineConnection[];
+  executionBias: ExecutionBias;
   operatingMode: OperatingMode;
   recovery: RecoveryState | null;
   projects: ProjectRoot[];
@@ -269,6 +429,7 @@ export interface ChatSessionBootstrap {
   preferredLanguage: HumanLanguage;
   owner: OwnerProfile | null;
   primaryEngine: EngineConnection | null;
+  engines: EngineConnection[];
   operatingMode: OperatingMode;
   recovery: RecoveryState | null;
   channel: Channel | null;
@@ -337,6 +498,9 @@ export interface SetupHealthCheckArtifact {
   localRuntimeAvailable: boolean;
   localSmallModelReady: boolean;
   localStrongModelReady: boolean;
+  localRuntimeStatus: SetupLocalReadinessStatus;
+  localSmallModelStatus: SetupLocalReadinessStatus;
+  localStrongModelStatus: SetupLocalReadinessStatus;
   nodeVersion: string;
   platform: string;
   arch: string;
@@ -354,12 +518,21 @@ export interface SetupStepArtifacts {
   healthChecks?: SetupHealthCheckArtifact;
 }
 
+export interface SetupStageSummary {
+  bootstrapCoreTotal: number;
+  bootstrapCoreCompleted: number;
+  selfExpansionTotal: number;
+  selfExpansionCompleted: number;
+  currentStage?: SetupStepStage;
+}
+
 export interface SetupStep {
   setupStepId: string;
   setupPlanId: string;
   companyId: string;
   workspaceId: string;
   kind: SetupStepKind;
+  stage: SetupStepStage;
   title: string;
   detail: string;
   status: SetupStepStatus;
@@ -390,6 +563,7 @@ export interface SetupStep {
 export interface SetupExecutionPlan {
   setupStepId: string;
   kind: SetupStepKind;
+  stage: SetupStepStage;
   executionMode: SetupExecutionMode;
   title: string;
   detail: string;
@@ -404,6 +578,8 @@ export interface SetupProgressSnapshot {
   steps: SetupStep[];
   nextExecution: SetupExecutionPlan | null;
   founderCanChat: boolean;
+  stageSummary: SetupStageSummary;
+  glyphState: SetupGlyphState;
 }
 
 export interface SetupDispatchResult {
@@ -712,6 +888,8 @@ export interface RetrievalPlan {
   anchors: Record<string, string>;
   mustHaveDomains: MemoryDomain[];
   maxNodes: number;
+  experienceLimit?: number;
+  playbookLimit?: number;
   maxNeighborHops: number;
   latencyBudgetMs: number;
   glyphPacket: GlyphSignal[];
@@ -720,6 +898,9 @@ export interface RetrievalPlan {
 export interface RetrievalResult {
   plan: RetrievalPlan;
   nodes: MemoryNode[];
+  experiences?: ExperienceRecord[];
+  playbooks?: Playbook[];
+  recallNotes?: string[];
 }
 
 export interface ChipApp {
@@ -774,6 +955,7 @@ export interface CompanyPolicy {
   primaryJurisdiction: Jurisdiction;
   deploymentMode: DeploymentMode;
   defaultDataRegion: string;
+  executionBias: ExecutionBias;
   allowedProviderClasses: ProviderClass[];
   requireLocalForRestrictedData: boolean;
   allowCrossBorderTransfer: boolean;
@@ -837,6 +1019,7 @@ export interface ProviderRequest {
   dataClassification: DataClassification;
   policyDecision: PolicyDecision;
   approvedCloudVendors: string[];
+  recallNotes?: string[];
 }
 
 export interface ProviderResponse {
@@ -905,18 +1088,58 @@ export interface CapabilityAuditDecision {
   createdAt: string;
 }
 
-export interface SkillPackage {
+export interface ChipPackageManifest {
   packageId: string;
-  source: SkillSource;
-  trustLevel: SkillTrustLevel;
   slug: string;
   title: string;
   summary: string;
+  capabilityTypes: CapabilityType[];
+  trustZone: PackageTrustZone;
+  runtime: PackageRuntime;
+  slot?: CapabilitySlot;
+  entrypoint?: string;
   supportedHumanLanguages: HumanLanguage[];
   supportedProgrammingLanguages: string[];
   requiresElevatedApproval: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SkillPackage extends ChipPackageManifest {
+  source: SkillSource;
+  trustLevel: SkillTrustLevel;
+}
+
+export interface CapabilitySlotDefinition {
+  slot: CapabilitySlot;
+  title: string;
+  summary: string;
+  acceptedCapabilityTypes: CapabilityType[];
+  defaultPackageId: string;
+  runtime: PackageRuntime;
+  trustZone: PackageTrustZone;
+  protectedByDefault: boolean;
+}
+
+export interface ExternalSkillMetadata {
+  ecosystem: ExternalSkillEcosystem;
+  sourceReference: string;
+  manifestFormat: "skill_markdown" | "manifest_yaml" | "hybrid";
+  runtimeStatus: ExternalSkillRuntimeStatus;
+  adapterReviewStatus?: ExternalSkillAdapterReviewStatus;
+  adapterReviewSummary?: string;
+  mappedAppId?: string;
+  mappedSkillId?: string;
+  mappedLane?: LaneName;
+  adapterReviewNotes?: string[];
+  reviewedAt?: string;
+  sourceDigest: string;
+  importedAt: string;
+  version?: string;
+  entrypoint?: string;
+  manifestPath?: string;
+  documentationPath?: string;
+  requiredPermissions?: string[];
 }
 
 export interface SkillInstallation {
@@ -925,13 +1148,19 @@ export interface SkillInstallation {
   packageId: string;
   source: SkillSource;
   trustLevel: SkillTrustLevel;
+  trustZone: PackageTrustZone;
   title: string;
   summary: string;
+  capabilityTypes: CapabilityType[];
+  runtime: PackageRuntime;
+  slot?: CapabilitySlot;
+  entrypoint?: string;
   status: SkillInstallationStatus;
   installedAt?: string;
   approvedAt?: string;
   lastFailureAt?: string;
   failureReason?: string;
+  externalMetadata?: ExternalSkillMetadata;
   createdAt: string;
   updatedAt: string;
 }
@@ -1025,6 +1254,7 @@ export interface WorkerSessionDetail {
 
 export interface TaskDetail {
   task: TaskRecord;
+  glyphState: TaskGlyphState;
   channel: Channel | null;
   project: ProjectRoot | null;
   workerSession: WorkerSession | null;

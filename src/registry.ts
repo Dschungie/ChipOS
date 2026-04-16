@@ -1,4 +1,16 @@
-import type { ChipApp, ChipSkill, SkillInstallation, SkillPackage } from "./contracts.js";
+import type {
+  CapabilitySlotDefinition,
+  ChipApp,
+  ChipPackageManifest,
+  ChipSkill,
+  SkillInstallation,
+  SkillPackage,
+} from "./contracts.js";
+import {
+  assertValidCapabilitySlot,
+  assertValidSkillPackage,
+  derivePackageTrustZone,
+} from "./package-manifest.js";
 
 const CATALOG_TIMESTAMP = "2026-04-01T00:00:00.000Z";
 
@@ -12,22 +24,28 @@ function makeSkillPackage(
   title: string,
   summary: string,
   source: SkillPackage["source"],
-  keywords: string[]
+  keywords: string[],
+  options: Partial<Pick<SkillPackage, "capabilityTypes" | "runtime" | "slot" | "entrypoint">> = {}
 ): SkillPackageCatalogEntry {
   return {
-    package: {
+    package: assertValidSkillPackage({
       packageId,
       source,
       trustLevel: source === "official" ? "official" : "custom",
+      trustZone: derivePackageTrustZone(source, source === "official" ? "official" : "custom"),
       slug: packageId,
       title,
       summary,
+      capabilityTypes: options.capabilityTypes || ["skill_package"],
+      runtime: options.runtime || "worker",
+      slot: options.slot,
+      entrypoint: options.entrypoint,
       supportedHumanLanguages: ["en", "de", "vi"],
       supportedProgrammingLanguages: ["typescript", "python", "php", "go", "rust"],
       requiresElevatedApproval: true,
       createdAt: CATALOG_TIMESTAMP,
       updatedAt: CATALOG_TIMESTAMP,
-    },
+    }),
     keywords,
   };
 }
@@ -35,6 +53,8 @@ function makeSkillPackage(
 export class Registry {
   private readonly apps: ChipApp[];
   private readonly skills: ChipSkill[];
+  private readonly protectedCorePackages: ChipPackageManifest[];
+  private readonly capabilitySlots: CapabilitySlotDefinition[];
   private readonly officialSkillPackages: SkillPackageCatalogEntry[];
 
   constructor() {
@@ -226,6 +246,112 @@ export class Registry {
       },
     ];
 
+    this.protectedCorePackages = [
+      {
+        packageId: "chip_context_core",
+        slug: "chip_context_core",
+        title: "Chip context core",
+        summary: "Protected context contract that keeps task identity, workspace binding, and retrieval discipline anchored.",
+        capabilityTypes: ["context_engine"],
+        trustZone: "protected_base",
+        runtime: "builtin",
+        slot: "context_engine",
+        supportedHumanLanguages: ["en", "de", "vi"],
+        supportedProgrammingLanguages: ["typescript"],
+        requiresElevatedApproval: false,
+        createdAt: CATALOG_TIMESTAMP,
+        updatedAt: CATALOG_TIMESTAMP,
+      },
+      {
+        packageId: "chip_memory_core",
+        slug: "chip_memory_core",
+        title: "Chip memory core",
+        summary: "Protected memory contract for durable continuity, residue capture, and playbook promotion.",
+        capabilityTypes: ["memory_engine"],
+        trustZone: "protected_base",
+        runtime: "builtin",
+        slot: "memory_engine",
+        supportedHumanLanguages: ["en", "de", "vi"],
+        supportedProgrammingLanguages: ["typescript"],
+        requiresElevatedApproval: false,
+        createdAt: CATALOG_TIMESTAMP,
+        updatedAt: CATALOG_TIMESTAMP,
+      },
+      {
+        packageId: "chip_approval_core",
+        slug: "chip_approval_core",
+        title: "Chip approval core",
+        summary: "Protected approval contract for consent, refusal, and high-risk action review.",
+        capabilityTypes: ["approval_engine"],
+        trustZone: "protected_base",
+        runtime: "builtin",
+        slot: "approval_engine",
+        supportedHumanLanguages: ["en", "de", "vi"],
+        supportedProgrammingLanguages: ["typescript"],
+        requiresElevatedApproval: false,
+        createdAt: CATALOG_TIMESTAMP,
+        updatedAt: CATALOG_TIMESTAMP,
+      },
+      {
+        packageId: "chip_provider_router",
+        slug: "chip_provider_router",
+        title: "Chip provider router",
+        summary: "Protected routing contract that chooses between local lanes, workflow tools, and connected external engines.",
+        capabilityTypes: ["provider"],
+        trustZone: "protected_base",
+        runtime: "builtin",
+        slot: "provider_router",
+        supportedHumanLanguages: ["en", "de", "vi"],
+        supportedProgrammingLanguages: ["typescript"],
+        requiresElevatedApproval: false,
+        createdAt: CATALOG_TIMESTAMP,
+        updatedAt: CATALOG_TIMESTAMP,
+      },
+    ];
+
+    this.capabilitySlots = [
+      assertValidCapabilitySlot({
+        slot: "context_engine",
+        title: "Context engine",
+        summary: "Owns how Chip binds request, workspace, and memory retrieval into usable context.",
+        acceptedCapabilityTypes: ["context_engine"],
+        defaultPackageId: "chip_context_core",
+        runtime: "builtin",
+        trustZone: "protected_base",
+        protectedByDefault: true,
+      }),
+      assertValidCapabilitySlot({
+        slot: "memory_engine",
+        title: "Memory engine",
+        summary: "Owns durable memory, residue retention, and playbook promotion.",
+        acceptedCapabilityTypes: ["memory_engine"],
+        defaultPackageId: "chip_memory_core",
+        runtime: "builtin",
+        trustZone: "protected_base",
+        protectedByDefault: true,
+      }),
+      assertValidCapabilitySlot({
+        slot: "approval_engine",
+        title: "Approval engine",
+        summary: "Owns consent checks, refusal boundaries, and approval holds before movement.",
+        acceptedCapabilityTypes: ["approval_engine"],
+        defaultPackageId: "chip_approval_core",
+        runtime: "builtin",
+        trustZone: "protected_base",
+        protectedByDefault: true,
+      }),
+      assertValidCapabilitySlot({
+        slot: "provider_router",
+        title: "Provider router",
+        summary: "Owns lane selection across local, workflow, and external engine paths.",
+        acceptedCapabilityTypes: ["provider"],
+        defaultPackageId: "chip_provider_router",
+        runtime: "builtin",
+        trustZone: "protected_base",
+        protectedByDefault: true,
+      }),
+    ];
+
     this.officialSkillPackages = [
       makeSkillPackage(
         "official_customer_intake",
@@ -273,6 +399,14 @@ export class Registry {
     return [...this.skills];
   }
 
+  listProtectedCorePackages(): ChipPackageManifest[] {
+    return [...this.protectedCorePackages];
+  }
+
+  listCapabilitySlots(): CapabilitySlotDefinition[] {
+    return [...this.capabilitySlots];
+  }
+
   listOfficialSkillPackages(): SkillPackage[] {
     return this.officialSkillPackages.map((entry) => entry.package);
   }
@@ -306,12 +440,41 @@ export class Registry {
     return this.officialSkillPackages.find((entry) => entry.package.packageId === packageId)?.package || null;
   }
 
+  getApp(appId: string): ChipApp | null {
+    return this.apps.find((entry) => entry.appId === appId) || null;
+  }
+
+  private matchesExplicitInstalledSkill(input: string, entry: SkillInstallation): boolean {
+    const normalized = input.toLowerCase();
+    const title = String(entry.title || "").toLowerCase();
+    const packagePhrase = String(entry.packageId || "")
+      .toLowerCase()
+      .replace(/[_-]+/g, " ");
+    if ((title && normalized.includes(title)) || (packagePhrase && normalized.includes(packagePhrase))) {
+      return true;
+    }
+    const tokens = [entry.packageId, entry.title]
+      .join(" ")
+      .toLowerCase()
+      .split(/[^a-z0-9]+/i)
+      .filter((token) => token.length >= 4 && !["skill", "workflow", "custom", "openclaw", "chipos"].includes(token));
+    const matchedTokenCount = [...new Set(tokens)].filter((token) => normalized.includes(token)).length;
+    return matchedTokenCount >= 2;
+  }
+
+  findExplicitInstalledSkill(input: string, installedSkills: SkillInstallation[]): SkillInstallation | null {
+    const activeInstalled = installedSkills.filter((entry) => entry.status === "installed");
+    return activeInstalled.find((entry) => this.matchesExplicitInstalledSkill(input, entry)) || null;
+  }
+
   matchInstalledSkillPackage(input: string, installedSkills: SkillInstallation[]): SkillInstallation | null {
     const activeInstalled = installedSkills.filter((entry) => entry.status === "installed");
     if (!activeInstalled.length) return null;
     const suggestions = this.suggestSkillPackages(input);
     const suggestedPackageIds = new Set(suggestions.officialSkillPackages.map((entry) => entry.packageId));
-    return activeInstalled.find((entry) => suggestedPackageIds.has(entry.packageId)) || null;
+    const officialMatch = activeInstalled.find((entry) => suggestedPackageIds.has(entry.packageId)) || null;
+    if (officialMatch) return officialMatch;
+    return activeInstalled.find((entry) => entry.source === "custom" && this.matchesExplicitInstalledSkill(input, entry)) || null;
   }
 
   resolveApp(input: string, requestedAppId?: string): ChipApp {

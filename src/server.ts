@@ -37,6 +37,7 @@ import {
   parseCredentialIssuePayload,
   parseCredentialRotationPayload,
   parseMemoryCreatePayload,
+  parseOpenClawSkillImportPayload,
   parseOwnerHandoffExchangePayload,
   parseOwnerLoginPayload,
   parseOwnerProfilePayload,
@@ -44,6 +45,7 @@ import {
   parseProjectActivationPayload,
   parseProjectRootPayload,
   parseRecoveryStatePayload,
+  parseSkillAdapterReviewPayload,
   parseSkillInstallationUpdatePayload,
   parseSkillInstallPayload,
   parseStagedRevisionPayload,
@@ -71,7 +73,11 @@ const ownerLoginRateLimiter = new AuthRateLimiter({
 });
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+  res.writeHead(status, {
+    ...buildSharedSecurityHeaders(),
+    "cache-control": "no-store",
+    "content-type": "application/json; charset=utf-8",
+  });
   res.end(JSON.stringify(body, null, 2));
 }
 
@@ -81,7 +87,13 @@ function sendText(
   body: string,
   contentType: "text/html" | "text/css" | "text/javascript"
 ): void {
-  res.writeHead(status, { "content-type": `${contentType}; charset=utf-8` });
+  const isHtml = contentType === "text/html";
+  res.writeHead(status, {
+    ...buildSharedSecurityHeaders(),
+    ...(isHtml ? buildHtmlSecurityHeaders() : {}),
+    ...(isHtml ? { "cache-control": "no-store" } : {}),
+    "content-type": `${contentType}; charset=utf-8`,
+  });
   res.end(body);
 }
 
@@ -146,13 +158,76 @@ function shouldUseSecureCookies(req: http.IncomingMessage): boolean {
   return forwardedProto === "https";
 }
 
+function buildSharedSecurityHeaders(): Record<string, string> {
+  return {
+    "permissions-policy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+  };
+}
+
+function buildHtmlSecurityHeaders(): Record<string, string> {
+  return {
+    "content-security-policy":
+      "default-src 'self'; base-uri 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self'",
+  };
+}
+
+function isUnsafeMethod(method: string | undefined): boolean {
+  const normalized = String(method || "GET").toUpperCase();
+  return normalized === "POST" || normalized === "PUT" || normalized === "PATCH" || normalized === "DELETE";
+}
+
+function readHeaderValue(req: http.IncomingMessage, name: string): string {
+  const raw = req.headers[name];
+  if (Array.isArray(raw)) return String(raw[0] || "").trim();
+  return String(raw || "").trim();
+}
+
+function expectedRequestOrigin(req: http.IncomingMessage): string | null {
+  const host = readHeaderValue(req, "host");
+  if (!host) return null;
+  const forwardedProto = readHeaderValue(req, "x-forwarded-proto").toLowerCase();
+  const isEncryptedSocket = Boolean(
+    req.socket && typeof req.socket === "object" && "encrypted" in req.socket && (req.socket as { encrypted?: boolean }).encrypted
+  );
+  const protocol = forwardedProto || (isEncryptedSocket ? "https" : "http");
+  return `${protocol}://${host}`;
+}
+
+function ensureSameOriginBrowserRequest(req: http.IncomingMessage): string | null {
+  if (!isUnsafeMethod(req.method)) return null;
+  const secFetchSite = readHeaderValue(req, "sec-fetch-site").toLowerCase();
+  if (secFetchSite && !["same-origin", "same-site", "none"].includes(secFetchSite)) {
+    return "Cross-site browser request blocked";
+  }
+  const expectedOrigin = expectedRequestOrigin(req);
+  if (!expectedOrigin) return null;
+  const origin = readHeaderValue(req, "origin");
+  if (origin && origin !== expectedOrigin) {
+    return "Cross-site browser request blocked";
+  }
+  const referer = readHeaderValue(req, "referer");
+  if (!origin && referer) {
+    try {
+      if (new URL(referer).origin !== expectedOrigin) {
+        return "Cross-site browser request blocked";
+      }
+    } catch {
+      return "Cross-site browser request blocked";
+    }
+  }
+  return null;
+}
+
 function makeSessionCookie(req: http.IncomingMessage, sessionId: string): string {
   const parts = [
     `${OWNER_SESSION_COOKIE}=${encodeURIComponent(sessionId)}`,
     "Path=/",
     `Max-Age=${OWNER_SESSION_MAX_AGE_SECONDS}`,
     "HttpOnly",
-    "SameSite=Lax",
+    "SameSite=Strict",
   ];
   if (shouldUseSecureCookies(req)) {
     parts.push("Secure");
@@ -166,7 +241,7 @@ function clearSessionCookie(req: http.IncomingMessage): string {
     "Path=/",
     "Max-Age=0",
     "HttpOnly",
-    "SameSite=Lax",
+    "SameSite=Strict",
   ];
   if (shouldUseSecureCookies(req)) {
     parts.push("Secure");
@@ -272,11 +347,18 @@ function authenticateOptionalRequest(req: http.IncomingMessage): ApiCredential |
   return null;
 }
 
-function authLimiterKey(req: http.IncomingMessage, apiKey: string, sessionId: string): string {
+function authLimiterKey(
+  req: http.IncomingMessage,
+  authSource: "missing" | "api_key" | "session",
+  companyId?: string
+): string {
   const remoteAddress = req.socket.remoteAddress || "unknown";
-  const fingerprintSource = apiKey ? `api:${apiKey}` : sessionId ? `session:${sessionId}` : "missing";
-  const fingerprint = crypto.createHash("sha256").update(fingerprintSource).digest("hex").slice(0, 12);
-  return `${remoteAddress}:${fingerprint}`;
+  return `${remoteAddress}:${companyId || "global"}:${authSource}`;
+}
+
+function handoffExchangeLimiterKey(req: http.IncomingMessage): string {
+  const remoteAddress = req.socket.remoteAddress || "unknown";
+  return `${remoteAddress}:owner_handoff_exchange`;
 }
 
 function ownerLoginLimiterKey(req: http.IncomingMessage, companyId: string, email: string): string {
@@ -294,24 +376,25 @@ function authenticateRequest(
   const hintedCompanyId = pathParts[0] === "companies" ? pathParts[1] : undefined;
   const apiKey = extractApiKey(req);
   const sessionId = extractSessionId(req);
-  const limiterKey = authLimiterKey(req, apiKey, sessionId);
-  const blocked = authRateLimiter.check(limiterKey);
-  if (!blocked.allowed) {
-    recordAuditFailure({
-      companyId: hintedCompanyId,
-      category: "credential",
-      action: "auth_rate_limited",
-      targetType: "http_request",
-      details: {
-        method: req.method || "GET",
-        path: url.pathname,
-        retryAfterMs: blocked.retryAfterMs || 0,
-      },
-    });
-    sendError(res, 429, "Too many failed authentication attempts");
-    return null;
-  }
+  const authSource = apiKey ? "api_key" : sessionId ? "session" : "missing";
+  const limiterKey = authLimiterKey(req, authSource, hintedCompanyId);
   if (!apiKey && !sessionId) {
+    const blocked = authRateLimiter.check(limiterKey);
+    if (!blocked.allowed) {
+      recordAuditFailure({
+        companyId: hintedCompanyId,
+        category: "credential",
+        action: "auth_rate_limited",
+        targetType: "http_request",
+        details: {
+          method: req.method || "GET",
+          path: url.pathname,
+          retryAfterMs: blocked.retryAfterMs || 0,
+        },
+      });
+      sendError(res, 429, "Too many failed authentication attempts");
+      return null;
+    }
     const decision = authRateLimiter.registerFailure(limiterKey);
     recordAuditFailure({
       companyId: hintedCompanyId,
@@ -340,42 +423,62 @@ function authenticateRequest(
     return null;
   }
   const credential = apiKey ? kernel.authenticate(apiKey) : kernel.authenticateOwnerSession(sessionId);
-  if (!credential) {
-    const decision = authRateLimiter.registerFailure(limiterKey);
+  if (credential) {
+    authRateLimiter.clear(limiterKey);
+    return credential;
+  }
+  const blocked = authRateLimiter.check(limiterKey);
+  if (!blocked.allowed) {
     recordAuditFailure({
       companyId: hintedCompanyId,
       category: "credential",
-      action: apiKey ? "auth_invalid_api_key" : "auth_invalid_session",
+      action: "auth_rate_limited",
       targetType: "http_request",
       details: {
         method: req.method || "GET",
         path: url.pathname,
-        authSource: apiKey ? "api_key" : "web_session",
+        retryAfterMs: blocked.retryAfterMs || 0,
       },
     });
-    if (!decision.allowed) {
-      recordAuditFailure({
-        companyId: hintedCompanyId,
-        category: "credential",
-        action: "auth_rate_limited",
-        targetType: "http_request",
-        details: {
-          method: req.method || "GET",
-          path: url.pathname,
-          retryAfterMs: decision.retryAfterMs || 0,
-        },
-      });
-    }
-    sendError(res, decision.allowed ? 401 : 429, decision.allowed ? "Invalid credentials" : "Too many failed authentication attempts");
+    sendError(res, 429, "Too many failed authentication attempts");
     return null;
   }
-  authRateLimiter.clear(limiterKey);
-  return credential;
+  const decision = authRateLimiter.registerFailure(limiterKey);
+  recordAuditFailure({
+    companyId: hintedCompanyId,
+    category: "credential",
+    action: apiKey ? "auth_invalid_api_key" : "auth_invalid_session",
+    targetType: "http_request",
+    details: {
+      method: req.method || "GET",
+      path: url.pathname,
+      authSource: apiKey ? "api_key" : "web_session",
+    },
+  });
+  if (!decision.allowed) {
+    recordAuditFailure({
+      companyId: hintedCompanyId,
+      category: "credential",
+      action: "auth_rate_limited",
+      targetType: "http_request",
+      details: {
+        method: req.method || "GET",
+        path: url.pathname,
+        retryAfterMs: decision.retryAfterMs || 0,
+      },
+    });
+  }
+  sendError(res, decision.allowed ? 401 : 429, decision.allowed ? "Invalid credentials" : "Too many failed authentication attempts");
+  return null;
 }
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", "http://127.0.0.1");
   const pathParts = url.pathname.split("/").filter(Boolean);
+  const browserRequestIntegrityError = ensureSameOriginBrowserRequest(req);
+  if (browserRequestIntegrityError) {
+    return sendError(res, 403, browserRequestIntegrityError);
+  }
 
   if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
     return sendText(res, 200, webAppHtml, "text/html");
@@ -599,9 +702,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/auth/handoff/exchange") {
+    const limiterKey = handoffExchangeLimiterKey(req);
     try {
       const payload = parseOwnerHandoffExchangePayload(await readJson(req));
       const session = kernel.exchangeOwnerHandoffToken(payload.handoffToken);
+      authRateLimiter.clear(limiterKey);
       appendCookie(res, makeSessionCookie(req, session.session.sessionId));
       kernel.recordAuditEvent({
         companyId: session.owner.companyId,
@@ -620,7 +725,15 @@ const server = http.createServer(async (req, res) => {
         sessionMode: "cookie",
       });
     } catch (error) {
+      const blocked = authRateLimiter.check(limiterKey);
+      if (!blocked.allowed) {
+        return sendError(res, 429, "Too many owner handoff exchange attempts");
+      }
       const message = error instanceof Error ? error.message : "Owner handoff exchange failed";
+      const decision = authRateLimiter.registerFailure(limiterKey);
+      if (!decision.allowed) {
+        return sendError(res, 429, "Too many owner handoff exchange attempts");
+      }
       return sendError(res, /invalid|expired/i.test(message) ? 401 : 400, message);
     }
   }
@@ -1056,6 +1169,7 @@ const server = http.createServer(async (req, res) => {
         primaryJurisdiction: payload.primaryJurisdiction as never,
         deploymentMode: payload.deploymentMode as never,
         defaultDataRegion: payload.defaultDataRegion,
+        executionBias: payload.executionBias,
         allowedProviderClasses: payload.allowedProviderClasses as never,
         requireLocalForRestrictedData: payload.requireLocalForRestrictedData,
         allowCrossBorderTransfer: payload.allowCrossBorderTransfer,
@@ -1075,6 +1189,7 @@ const server = http.createServer(async (req, res) => {
         details: {
           primaryJurisdiction: policy.primaryJurisdiction,
           deploymentMode: policy.deploymentMode,
+          executionBias: policy.executionBias,
           retentionDays: policy.retentionDays,
         },
       });
@@ -2673,6 +2788,102 @@ const server = http.createServer(async (req, res) => {
         res,
         error instanceof ValidationError ? 422 : 400,
         error instanceof Error ? error.message : "Invalid skill install payload"
+      );
+    }
+  }
+
+  if (
+    pathParts[0] === "companies" &&
+    pathParts[2] === "skills" &&
+    pathParts[3] === "import" &&
+    pathParts[4] === "openclaw" &&
+    pathParts.length === 5 &&
+    req.method === "POST"
+  ) {
+    const companyId = pathParts[1];
+    if (!canWriteCompany(credential, companyId)) {
+      recordAuditFailure({
+        credential,
+        companyId,
+        category: "tenant",
+        action: "openclaw_skill_import_denied",
+        targetType: "skill_installation",
+      });
+      return sendError(res, 403, "Forbidden for this company");
+    }
+    try {
+      const payload = parseOpenClawSkillImportPayload(companyId, await readJson(req));
+      const skill = await kernel.importOpenClawSkill(payload);
+      kernel.recordAuditEvent({
+        companyId,
+        category: "tenant",
+        action: "openclaw_skill_imported",
+        outcome: "success",
+        ...auditActor(credential),
+        targetType: "skill_installation",
+        targetId: skill.installationId,
+        details: {
+          packageId: skill.packageId,
+          source: skill.source,
+          ecosystem: skill.externalMetadata?.ecosystem || "openclaw",
+          reference: skill.externalMetadata?.sourceReference || payload.reference,
+          status: skill.status,
+        },
+      });
+      return sendJson(res, 201, skill);
+    } catch (error) {
+      return sendError(
+        res,
+        error instanceof ValidationError ? 422 : 400,
+        error instanceof Error ? error.message : "OpenClaw skill import failed"
+      );
+    }
+  }
+
+  if (
+    pathParts[0] === "companies" &&
+    pathParts[2] === "skills" &&
+    pathParts[4] === "review-adapter" &&
+    pathParts.length === 5 &&
+    req.method === "POST"
+  ) {
+    const companyId = pathParts[1];
+    const installationId = pathParts[3];
+    if (!canWriteCompany(credential, companyId)) {
+      recordAuditFailure({
+        credential,
+        companyId,
+        category: "tenant",
+        action: "skill_adapter_review_denied",
+        targetType: "skill_installation",
+        targetId: installationId,
+      });
+      return sendError(res, 403, "Forbidden for this company");
+    }
+    try {
+      const payload = parseSkillAdapterReviewPayload(companyId, installationId, await readJson(req));
+      const skill = kernel.reviewImportedSkillAdapter(payload);
+      kernel.recordAuditEvent({
+        companyId,
+        category: "tenant",
+        action: "skill_adapter_reviewed",
+        outcome: skill.status === "installed" ? "success" : skill.status === "failed" ? "failure" : "success",
+        ...auditActor(credential),
+        targetType: "skill_installation",
+        targetId: skill.installationId,
+        details: {
+          packageId: skill.packageId,
+          status: skill.status,
+          runtimeStatus: skill.externalMetadata?.runtimeStatus || null,
+          adapterReviewStatus: skill.externalMetadata?.adapterReviewStatus || null,
+        },
+      });
+      return sendJson(res, 200, skill);
+    } catch (error) {
+      return sendError(
+        res,
+        error instanceof ValidationError ? 422 : 400,
+        error instanceof Error ? error.message : "Skill adapter review failed"
       );
     }
   }

@@ -88,6 +88,23 @@ export function renderWebAppHtml(): string {
 
           <section class="card">
             <div class="section-heading">
+              <h2>Imported Skills</h2>
+              <p>External skill metadata that ChipOS has absorbed into the governed company lifecycle.</p>
+            </div>
+            <form id="imported-skill-form" class="engine-form">
+              <label>
+                <span>OpenClaw reference</span>
+                <input id="imported-skill-reference" name="reference" autocomplete="off" placeholder="/srv/skills/browser-intake or https://example.com/SKILL.md">
+              </label>
+              <div class="connection-actions">
+                <button id="import-openclaw-skill-button" type="submit" class="ghost">Import OpenClaw skill</button>
+              </div>
+            </form>
+            <div id="imported-skills" class="stack"></div>
+          </section>
+
+          <section class="card">
+            <div class="section-heading">
               <h2>Channels</h2>
               <p>General is the founder root. Additional workstreams stay durable beneath it.</p>
             </div>
@@ -131,6 +148,28 @@ export function renderWebAppHtml(): string {
               </div>
             </form>
             <p id="engine-status" class="status-line muted">Engine state follows the active founder workspace.</p>
+          </section>
+
+          <section class="card">
+            <div class="section-heading">
+              <h2>Execution Policy</h2>
+              <p>Control whether ChipOS spends local model capacity first or prefers the primary engine.</p>
+            </div>
+            <form id="policy-form" class="engine-form">
+              <label>
+                <span>Execution bias</span>
+                <select id="policy-execution-bias" name="executionBias">
+                  <option value="prefer_local">Prefer local</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="prefer_cloud">Prefer primary engine</option>
+                </select>
+              </label>
+              <div class="connection-actions">
+                <button id="save-policy-button" type="submit">Save policy</button>
+              </div>
+            </form>
+            <div id="policy-engine-readiness" class="stack"></div>
+            <p id="policy-status" class="status-line muted">Execution policy follows the active company.</p>
           </section>
 
           <section class="card">
@@ -947,6 +986,7 @@ const state = {
   handoffPrefill: null,
   whoami: null,
   bootstrap: null,
+  companyPolicy: null,
   guidance: null,
   setupProgress: null,
   skillInstallations: [],
@@ -1074,6 +1114,296 @@ function setEngineStatus(message, tone) {
   } else {
     el.style.color = '';
   }
+}
+
+function setPolicyStatus(message, tone) {
+  const el = $('policy-status');
+  el.textContent = message;
+  el.className = 'status-line ' + (tone === 'error' ? '' : 'muted');
+  if (tone === 'error') {
+    el.style.color = 'var(--warn)';
+  } else {
+    el.style.color = '';
+  }
+}
+
+function engineStatusPriority(status) {
+  if (status === 'connected') return 4;
+  if (status === 'degraded') return 3;
+  if (status === 'installing') return 2;
+  if (status === 'disconnected') return 1;
+  return 0;
+}
+
+function localEngineLabel(kind) {
+  return kind === 'local_strong' ? 'Local strong' : 'Local fast';
+}
+
+function healthCheckLocalModelStatus(snapshot, kind) {
+  const healthChecks = latestSetupHealthChecks(snapshot);
+  if (!healthChecks) return 'missing';
+  return kind === 'local_strong'
+    ? (healthChecks.localStrongModelStatus || 'missing')
+    : (healthChecks.localSmallModelStatus || 'missing');
+}
+
+function setupLocalStatusLabel(status) {
+  if (status === 'connected') return 'connected';
+  if (status === 'configured') return 'configured';
+  if (status === 'installing') return 'installing';
+  if (status === 'degraded') return 'degraded';
+  if (status === 'disconnected') return 'disconnected';
+  return 'missing';
+}
+
+function representativeLocalEngine(bootstrap, kind) {
+  const engines = bootstrap && bootstrap.engines ? bootstrap.engines : [];
+  const matches = engines.filter(function (engine) {
+    return engine && engine.kind === kind;
+  });
+  if (!matches.length) return null;
+  return matches.slice().sort(function (left, right) {
+    const rankDelta = engineStatusPriority(right && right.status) - engineStatusPriority(left && left.status);
+    if (rankDelta) return rankDelta;
+    return String(right && right.updatedAt || '').localeCompare(String(left && left.updatedAt || ''));
+  })[0] || null;
+}
+
+function localEngineInventory(bootstrap, snapshot) {
+  return ['local_small', 'local_strong'].map(function (kind) {
+    const engine = representativeLocalEngine(bootstrap, kind);
+    const status =
+      engine && engine.status
+        ? engine.status
+        : healthCheckLocalModelStatus(snapshot, kind);
+    const actionable = status === 'connected';
+    let description = '';
+    if (status === 'connected') {
+      description = 'Connected and eligible for local-first execution.';
+    } else if (status === 'installing') {
+      description = 'Setup is still running for this local model.';
+    } else if (status === 'configured') {
+      description = 'Configured, but still waiting for the first successful local connection.';
+    } else if (status === 'degraded') {
+      description = 'Installed but degraded. ChipOS will not treat it as ready.';
+    } else if (status === 'disconnected') {
+      description = 'Detected before, but currently disconnected. ChipOS will stay off this model.';
+    } else if (!engine) {
+      description = 'No engine record exists for this model yet.';
+    } else {
+      description = 'Detected but not connected. ChipOS will stay off this model.';
+    }
+    return {
+      kind: kind,
+      label: localEngineLabel(kind),
+      engine: engine,
+      status: status,
+      statusLabel: status === 'missing' ? 'not installed' : status,
+      actionable: actionable,
+      description: description
+    };
+  });
+}
+
+function localEngineInventoryEntry(bootstrap, snapshot, kind) {
+  return localEngineInventory(bootstrap, snapshot).find(function (entry) {
+    return entry && entry.kind === kind;
+  }) || null;
+}
+
+function latestSetupHealthChecks(snapshot) {
+  if (!snapshot || !Array.isArray(snapshot.steps)) return null;
+  const candidates = snapshot.steps.filter(function (step) {
+    return step &&
+      step.kind === 'run_environment_health_checks' &&
+      step.status === 'completed' &&
+      step.artifacts &&
+      step.artifacts.healthChecks;
+  });
+  if (!candidates.length) return null;
+  candidates.sort(function (left, right) {
+    return String(right.updatedAt || '').localeCompare(String(left.updatedAt || ''));
+  });
+  return candidates[0] && candidates[0].artifacts ? candidates[0].artifacts.healthChecks || null : null;
+}
+
+function localEngineReadinessState(inventory) {
+  if (inventory.some(function (entry) { return entry && entry.status === 'connected'; })) {
+    return 'ready';
+  }
+  if (inventory.some(function (entry) { return entry && (entry.status === 'degraded' || entry.status === 'disconnected'); })) {
+    return 'recovering';
+  }
+  if (inventory.some(function (entry) { return entry && entry.status === 'installing'; })) {
+    return 'installing';
+  }
+  if (inventory.some(function (entry) { return entry && entry.status === 'configured'; })) {
+    return 'configured';
+  }
+  return 'missing';
+}
+
+function localEngineReadinessSummary(bootstrap, policy, snapshot) {
+  if (!bootstrap) {
+    return {
+      inventory: [],
+      actionable: false,
+      message: 'Connect first to inspect local model readiness.'
+    };
+  }
+  const inventory = localEngineInventory(bootstrap, snapshot);
+  const actionable = inventory.some(function (entry) {
+    return entry.actionable;
+  });
+  const readinessState = localEngineReadinessState(inventory);
+  const bias = policy && policy.executionBias ? policy.executionBias : 'prefer_local';
+  let message = '';
+  if (bias === 'prefer_cloud') {
+    if (actionable) {
+      message = 'Local models are connected, but execution bias currently prefers the primary engine.';
+    } else if (readinessState === 'recovering') {
+      message = 'Local models exist, but they are degraded or disconnected, and execution bias currently prefers the primary engine.';
+    } else if (readinessState === 'installing') {
+      message = 'Local models are still being prepared, and execution bias currently prefers the primary engine.';
+    } else if (readinessState === 'configured') {
+      message = 'Local models are configured but not connected yet, and execution bias currently prefers the primary engine.';
+    } else {
+      message = 'No local model is installed yet, and execution bias currently prefers the primary engine.';
+    }
+  } else if (actionable) {
+    message = 'Prefer local is actionable right now. At least one local model is connected.';
+  } else if (readinessState === 'recovering') {
+    message = 'Prefer local is configured, but the local path is degraded or disconnected right now.';
+  } else if (readinessState === 'installing') {
+    message = 'Prefer local is configured, but local model setup is still running.';
+  } else if (readinessState === 'configured') {
+    message = 'Prefer local is configured, but the local path is only configured so far and not connected yet.';
+  } else {
+    message = 'Prefer local is configured, but local runtime and models are not installed yet.';
+  }
+  return {
+    inventory: inventory,
+    actionable: actionable,
+    message: message
+  };
+}
+
+function localSetupFocusTarget(snapshot, bootstrap, mode) {
+  const inventory = localEngineInventory(bootstrap, snapshot);
+  const byKind = function (kind) {
+    return inventory.find(function (entry) {
+      return entry && entry.kind === kind;
+    }) || null;
+  };
+  const runtimeStatus = latestSetupHealthChecks(snapshot) && latestSetupHealthChecks(snapshot).localRuntimeStatus
+    ? latestSetupHealthChecks(snapshot).localRuntimeStatus
+    : 'missing';
+  const fastStatus = byKind('local_small') ? byKind('local_small').status : 'missing';
+  const strongStatus = byKind('local_strong') ? byKind('local_strong').status : 'missing';
+
+  if (mode === 'repair') {
+    if (runtimeStatus === 'degraded' || runtimeStatus === 'disconnected') return 'install_local_runtime';
+    if (fastStatus === 'degraded' || fastStatus === 'disconnected') return 'install_local_small_model';
+    if (strongStatus === 'degraded' || strongStatus === 'disconnected') return 'install_local_strong_model';
+  } else {
+    if (runtimeStatus === 'missing' || runtimeStatus === 'configured' || runtimeStatus === 'installing') return 'install_local_runtime';
+    if (fastStatus === 'missing' || fastStatus === 'configured' || fastStatus === 'installing') return 'install_local_small_model';
+    if (strongStatus === 'missing' || strongStatus === 'configured' || strongStatus === 'installing') return 'install_local_strong_model';
+  }
+
+  if (snapshot && snapshot.currentStep) {
+    const kind = snapshot.currentStep.kind;
+    if (kind === 'install_local_runtime' || kind === 'install_local_small_model' || kind === 'install_local_strong_model') {
+      return kind;
+    }
+  }
+  return 'install_local_runtime';
+}
+
+async function focusLocalSetupFlow(mode) {
+  await refreshSetup(true);
+  const targetKind = localSetupFocusTarget(state.setupProgress || null, state.bootstrap || null, mode);
+  const target = document.querySelector('[data-setup-kind="' + targetKind + '"]');
+  if (target && target.scrollIntoView) {
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return targetKind;
+  }
+  const readinessHost = $('policy-engine-readiness');
+  if (readinessHost && readinessHost.scrollIntoView) {
+    readinessHost.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } else {
+    document.getElementById('setup-progress').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  return targetKind;
+}
+
+function setupLocalReadinessNote(step, bootstrap, snapshot) {
+  if (!step) return '';
+  const healthChecks = latestSetupHealthChecks(snapshot);
+  if (step.kind === 'install_local_runtime') {
+    const fastEntry = localEngineInventoryEntry(bootstrap, snapshot, 'local_small');
+    const strongEntry = localEngineInventoryEntry(bootstrap, snapshot, 'local_strong');
+    const fastStatus =
+      fastEntry ? fastEntry.statusLabel : healthChecks ? setupLocalStatusLabel(healthChecks.localSmallModelStatus) : 'not installed';
+    const strongStatus =
+      strongEntry ? strongEntry.statusLabel : healthChecks ? setupLocalStatusLabel(healthChecks.localStrongModelStatus) : 'not installed';
+    return 'Current runtime state: ' +
+      [
+        (fastEntry ? fastEntry.label : 'Local fast') + ' ' + fastStatus,
+        (strongEntry ? strongEntry.label : 'Local strong') + ' ' + strongStatus
+      ].join('; ') +
+      '.';
+  }
+  if (step.kind === 'install_local_small_model') {
+    const entry = localEngineInventoryEntry(bootstrap, snapshot, 'local_small');
+    if (entry) return 'Current model state: ' + entry.description;
+    if (healthChecks) return 'Current model state: local fast is ' + setupLocalStatusLabel(healthChecks.localSmallModelStatus) + '.';
+    return 'Current model state: No engine record exists for this model yet.';
+  }
+  if (step.kind === 'install_local_strong_model') {
+    const entry = localEngineInventoryEntry(bootstrap, snapshot, 'local_strong');
+    if (entry) return 'Current model state: ' + entry.description;
+    if (healthChecks) return 'Current model state: local strong is ' + setupLocalStatusLabel(healthChecks.localStrongModelStatus) + '.';
+    return 'Current model state: No engine record exists for this model yet.';
+  }
+  return '';
+}
+
+function renderPolicyEngineReadiness() {
+  const host = $('policy-engine-readiness');
+  if (!host) return;
+  if (!state.companyId || !state.workspaceId) {
+    host.innerHTML = '';
+    return;
+  }
+  const readiness = localEngineReadinessSummary(state.bootstrap || null, state.companyPolicy || null, state.setupProgress || null);
+  if (!state.bootstrap) {
+    host.innerHTML = '<div class="empty-state">' + escapeHtml(readiness.message) + '</div>';
+    return;
+  }
+  host.innerHTML = readiness.inventory
+    .map(function (entry) {
+      const statusClass = entry.actionable ? 'pill' : entry.status === 'installing' ? 'pill warn' : 'pill';
+      const accountLabel =
+        entry.engine && entry.engine.accountLabel
+          ? '<span>' + escapeHtml(entry.engine.accountLabel) + '</span>'
+          : '';
+      const lastChecked =
+        entry.engine && entry.engine.lastCheckedAt
+          ? '<span>Checked ' + escapeHtml(entry.engine.lastCheckedAt) + '</span>'
+          : '';
+      return '' +
+        '<div class="task-card">' +
+          '<div class="pill-row">' +
+            '<span class="pill">' + escapeHtml(entry.label) + '</span>' +
+            '<span class="' + statusClass + '">' + escapeHtml(entry.statusLabel) + '</span>' +
+            (entry.actionable ? '<span class="pill">ready</span>' : '') +
+          '</div>' +
+          '<p>' + escapeHtml(entry.description) + '</p>' +
+          ((accountLabel || lastChecked) ? '<div class="task-meta">' + accountLabel + lastChecked + '</div>' : '') +
+        '</div>';
+    })
+    .join('');
 }
 
 function setTaskStatusAction(action) {
@@ -1348,10 +1678,11 @@ function pushBackgroundActivity(entry) {
     : revivedFromStale
       ? 'stale_repeat'
       : '';
+  const nextActivityId = makeClientOpaqueId();
   const nextEntry = existingEntry
     ? {
         ...existingEntry,
-        id: String(Date.now()) + ':' + Math.random().toString(16).slice(2),
+        id: nextActivityId,
         message: entry.message,
         tone: entry.tone || 'info',
         source: entry.source || existingEntry.source || '',
@@ -1363,7 +1694,7 @@ function pushBackgroundActivity(entry) {
         repeatCount: Number(existingEntry.repeatCount || 1) + 1
       }
     : {
-        id: String(Date.now()) + ':' + Math.random().toString(16).slice(2),
+        id: nextActivityId,
         message: entry.message,
         tone: entry.tone || 'info',
         source: entry.source || '',
@@ -1383,6 +1714,17 @@ function pushBackgroundActivity(entry) {
     .sort(compareBackgroundActivityEntries)
     .slice(0, 5);
   renderBackgroundActivity();
+}
+
+function makeClientOpaqueId() {
+  if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(12);
+    globalThis.crypto.getRandomValues(bytes);
+    return String(Date.now()) + ':' + Array.from(bytes, function (value) {
+      return value.toString(16).padStart(2, '0');
+    }).join('');
+  }
+  return String(Date.now()) + ':fallback';
 }
 
 function dismissBackgroundActivity(id) {
@@ -1542,7 +1884,7 @@ function sanitizeInstallerOrigin(rawValue) {
 
 function readInstallerHandoffPrefill() {
   try {
-    const params = new URLSearchParams(window.location.search || '');
+    const params = readInstallerHandoffParams();
     const companyId = String(params.get('companyId') || '').trim();
     const workspaceId = String(params.get('workspaceId') || '').trim();
     const ownerEmail = String(params.get('ownerEmail') || '').trim();
@@ -1567,13 +1909,27 @@ function readInstallerHandoffPrefill() {
   }
 }
 
-function clearInstallerHandoffPrefillToken() {
-  if (state.handoffPrefill) {
-    state.handoffPrefill.handoffToken = '';
-  }
+function readInstallerHandoffParams() {
+  const params = new URLSearchParams(window.location.search || '');
+  const hashParams = new URLSearchParams(String(window.location.hash || '').replace(/^#/, ''));
+  hashParams.forEach(function (value, key) {
+    params.set(key, value);
+  });
+  return params;
+}
+
+function clearInstallerHandoffUrlParams(keys) {
   try {
     const url = new URL(window.location.href);
-    url.searchParams.delete('handoffToken');
+    keys.forEach(function (key) {
+      url.searchParams.delete(key);
+    });
+    const hashParams = new URLSearchParams(String(url.hash || '').replace(/^#/, ''));
+    keys.forEach(function (key) {
+      hashParams.delete(key);
+    });
+    const nextHash = hashParams.toString();
+    url.hash = nextHash ? '#' + nextHash : '';
     if (window.history && window.history.replaceState) {
       window.history.replaceState({}, document.title, url.toString());
     }
@@ -1582,24 +1938,25 @@ function clearInstallerHandoffPrefillToken() {
   }
 }
 
+function clearInstallerHandoffPrefillToken() {
+  if (state.handoffPrefill) {
+    state.handoffPrefill.handoffToken = '';
+  }
+  clearInstallerHandoffUrlParams(['handoffToken']);
+}
+
 function clearInstallerHandoffPrefill() {
   clearInstallerHandoffPrefillToken();
   state.handoffPrefill = null;
-  try {
-    const url = new URL(window.location.href);
-    url.searchParams.delete('companyId');
-    url.searchParams.delete('workspaceId');
-    url.searchParams.delete('ownerEmail');
-    url.searchParams.delete('handoffToken');
-    url.searchParams.delete('installerOrigin');
-    url.searchParams.delete('installerConfirmationToken');
-    url.searchParams.delete('installerHandoff');
-    if (window.history && window.history.replaceState) {
-      window.history.replaceState({}, document.title, url.toString());
-    }
-  } catch {
-    // Best-effort cleanup.
-  }
+  clearInstallerHandoffUrlParams([
+    'companyId',
+    'workspaceId',
+    'ownerEmail',
+    'handoffToken',
+    'installerOrigin',
+    'installerConfirmationToken',
+    'installerHandoff'
+  ]);
 }
 
 function resetLoadedWorkspaceState() {
@@ -1617,6 +1974,7 @@ function resetLoadedWorkspaceState() {
   state.frontierProgressRefreshLoading = false;
   state.whoami = null;
   state.bootstrap = null;
+  state.companyPolicy = null;
   state.guidance = null;
   state.setupProgress = null;
   state.skillInstallations = [];
@@ -1799,6 +2157,14 @@ function setupPath() {
   );
 }
 
+function policyPath() {
+  return (
+    '/companies/' +
+    encodeURIComponent(state.companyId) +
+    '/policy'
+  );
+}
+
 function frontiersPath() {
   return (
     '/companies/' +
@@ -1904,6 +2270,87 @@ function setupRetryHistoryLabel(step) {
   return 'Retry attempts used: ' + retryCount + '.';
 }
 
+function setupLocalLifecycleLabel(step) {
+  const kind = String(step && step.kind ? step.kind : '');
+  if (!['install_local_runtime', 'install_local_small_model', 'install_local_strong_model'].includes(kind)) {
+    return '';
+  }
+  return Number(step && step.retryCount) > 0 ? 'local path recovery' : 'first local bring-up';
+}
+
+function setupLocalStepLabel(stepOrKind) {
+  const kind = typeof stepOrKind === 'string'
+    ? String(stepOrKind || '')
+    : String(stepOrKind && stepOrKind.kind ? stepOrKind.kind : '');
+  if (kind === 'install_local_runtime') return 'Local runtime';
+  if (kind === 'install_local_small_model') return 'Local fast';
+  if (kind === 'install_local_strong_model') return 'Local strong';
+  return '';
+}
+
+function setupLocalFocusMessage(kind, mode) {
+  const label = setupLocalStepLabel(kind);
+  if (!label) {
+    return mode === 'repair'
+      ? 'Local recovery details are ready below.'
+      : 'Local setup details are ready below.';
+  }
+  if (mode === 'repair') {
+    return label + ' recovery details are ready below.';
+  }
+  if (kind === 'install_local_runtime') {
+    return label + ' details are ready below so ChipOS can finish the first local bring-up.';
+  }
+  if (kind === 'install_local_small_model') {
+    return label + ' bring-up details are ready below so prefer-local execution can come online.';
+  }
+  return label + ' bring-up details are ready below so the stronger private lane can come online.';
+}
+
+function setupLocalCompletionMessage(step) {
+  const label = setupLocalStepLabel(step);
+  const lifecycle = setupLocalLifecycleLabel(step);
+  if (!label || !lifecycle) return '';
+  return lifecycle === 'local path recovery'
+    ? 'ChipOS completed local path recovery for ' + label + '.'
+    : 'ChipOS completed the first local bring-up for ' + label + '.';
+}
+
+function setupLocalAttentionMessage(step) {
+  const label = setupLocalStepLabel(step);
+  const lifecycle = setupLocalLifecycleLabel(step);
+  if (!label || !lifecycle) return '';
+  return lifecycle === 'local path recovery'
+    ? 'ChipOS needs your attention before ' + label + ' can continue local path recovery.'
+    : 'ChipOS needs your attention before ' + label + ' can finish its first local bring-up.';
+}
+
+function setupStageLabel(stage) {
+  if (stage === 'bootstrap_core') return 'bootstrap core';
+  if (stage === 'self_expansion') return 'self expansion';
+  return 'setup';
+}
+
+function setupStagePillClass(stage) {
+  if (stage === 'self_expansion') return 'pill source starter-skill-install';
+  return 'pill source setup-progress';
+}
+
+function setupBoundaryLabel(snapshot) {
+  const stageSummary = snapshot && snapshot.stageSummary ? snapshot.stageSummary : null;
+  const currentStage = stageSummary && stageSummary.currentStage ? stageSummary.currentStage : '';
+  if (snapshot && snapshot.plan && snapshot.plan.status === 'completed') {
+    return 'Deterministic bootstrap and governed self-expansion are complete for this workspace.';
+  }
+  if (currentStage === 'bootstrap_core') {
+    return 'The installer delivered the deterministic base. ChipOS is finishing bootstrap-core checks and hardening inside the app.';
+  }
+  if (currentStage === 'self_expansion') {
+    return 'ChipOS is now extending itself inside the governed app instead of relying on hidden installer work.';
+  }
+  return 'ChipOS keeps bootstrap and self-expansion visible here instead of hiding product work inside the installer.';
+}
+
 function renderStarterSkillInstallAction(skill) {
   const installation = findOfficialSkillInstallation(skill.packageId);
   if (!installation) {
@@ -1998,9 +2445,9 @@ function renderSetupArtifacts(step) {
         escapeHtml(
           [
             checks.gitAvailable ? 'Git ready' : 'Git missing',
-            checks.localRuntimeAvailable ? 'local runtime ready' : 'local runtime missing',
-            checks.localSmallModelReady ? 'small local model ready' : 'small local model missing',
-            checks.localStrongModelReady ? 'strong local model ready' : 'strong local model missing',
+            'local runtime ' + setupLocalStatusLabel(checks.localRuntimeStatus),
+            'local fast ' + setupLocalStatusLabel(checks.localSmallModelStatus),
+            'local strong ' + setupLocalStatusLabel(checks.localStrongModelStatus),
             'Node ' + (checks.nodeVersion || 'unknown') + ' on ' + (checks.platform || 'unknown') + '/' + (checks.arch || 'unknown')
           ].join(', ')
         ) +
@@ -2268,6 +2715,22 @@ function engineMemoryStatus(node) {
   return '';
 }
 
+function engineMemoryKind(node) {
+  const tags = Array.isArray(node && node.tags) ? node.tags : [];
+  if (tags.includes('local_small')) return 'local_small';
+  if (tags.includes('local_strong')) return 'local_strong';
+  if (tags.includes('primary_engine')) return 'primary_engine';
+  if (tags.includes('codex') || tags.includes('claude')) return 'primary_engine';
+  return '';
+}
+
+function engineMemoryLifecycle(node) {
+  const tags = Array.isArray(node && node.tags) ? node.tags : [];
+  if (tags.includes('recovery')) return 'recovery';
+  if (tags.includes('bringup')) return 'bringup';
+  return '';
+}
+
 function engineMemoryStatusClass(node) {
   const status = engineMemoryStatus(node);
   if (status === 'connected') return 'pill success';
@@ -2297,6 +2760,9 @@ function engineMemoryAuthMode(node) {
 }
 
 function engineMemoryContextLabel(node) {
+  const engineKind = engineMemoryKind(node);
+  if (engineKind === 'local_small') return 'Local fast model path';
+  if (engineKind === 'local_strong') return 'Local strong model path';
   const flavor = engineMemoryInstallerFlavor(node);
   const authMode = engineMemoryAuthMode(node);
   const flavorLabel = flavor ? flavor.charAt(0).toUpperCase() + flavor.slice(1) : 'Unknown engine';
@@ -2307,6 +2773,13 @@ function engineMemoryContextLabel(node) {
         ? 'subscription gateway'
         : 'unknown access path';
   return flavorLabel + ' via ' + authLabel;
+}
+
+function engineMemoryLifecycleLabel(node) {
+  const lifecycle = engineMemoryLifecycle(node);
+  if (lifecycle === 'bringup') return 'first local bring-up';
+  if (lifecycle === 'recovery') return 'local path recovery';
+  return '';
 }
 
 function engineMemoryDetail(node) {
@@ -2340,16 +2813,164 @@ function setupMemoryStatusLabel(node) {
   return status.replaceAll('_', ' ');
 }
 
+function setupMemoryLifecycle(node) {
+  const tags = Array.isArray(node && node.tags) ? node.tags : [];
+  if (tags.includes('recovery')) return 'recovery';
+  if (tags.includes('bringup')) return 'bringup';
+  return '';
+}
+
+function setupMemoryLifecycleLabel(node) {
+  const lifecycle = setupMemoryLifecycle(node);
+  if (lifecycle === 'recovery') return 'local path recovery';
+  if (lifecycle === 'bringup') return 'first local bring-up';
+  return '';
+}
+
 function setupMemoryStepKind(node) {
   const tags = Array.isArray(node && node.tags) ? node.tags : [];
   return tags.find(function (tag) {
-    return !['setup', 'failed', 'awaiting_approval', 'paused', 'resumed', 'completed'].includes(String(tag || ''));
+    return !['setup', 'failed', 'awaiting_approval', 'paused', 'resumed', 'completed', 'bringup', 'recovery'].includes(String(tag || ''));
   }) || '';
 }
 
 function setupMemoryStepKindLabel(node) {
   const kind = setupMemoryStepKind(node);
   return kind ? kind.replaceAll('_', ' ') : 'workspace setup';
+}
+
+function workflowMemoryHasGlyph(node, glyphId) {
+  return Array.isArray(node && node.glyphs)
+    ? node.glyphs.some(function (entry) {
+        return entry && entry.glyphId === glyphId;
+      })
+    : false;
+}
+
+function workflowMemoryGlyphLabel(signal) {
+  const glyphId = String(signal && signal.glyphId ? signal.glyphId : '').trim();
+  if (!glyphId) return '';
+  if (glyphId === 'residue') return '🜃 residue';
+  if (glyphId === 'return' || glyphId === 'recursive_return') return '♾️ return';
+  if (glyphId === 'movement') return '🜂 movement';
+  if (glyphId === 'consent') return 'consent';
+  if (glyphId === 'wisdom' || glyphId === 'lawful_choice') return '∴ wisdom';
+  if (glyphId === 'breath') return '🫁 breath';
+  if (glyphId === 'approximation') return '≈ approximation';
+  if (glyphId === 'bringup') return 'bring-up';
+  if (glyphId === 'recovery') return 'recovery';
+  return glyphId.replaceAll('_', ' ');
+}
+
+function workflowMemoryGlyphTrail(node) {
+  const glyphs = Array.isArray(node && node.glyphs) ? node.glyphs : [];
+  if (!glyphs.length) return '';
+  return glyphs
+    .slice(0, 5)
+    .map(function (entry) {
+      return workflowMemoryGlyphLabel(entry);
+    })
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function workflowMemoryResidueLabel(node) {
+  const category = workflowMemoryCategory(node);
+  if (category === 'setup') {
+    return 'Setup residue from ' + setupMemoryStepKindLabel(node) + ' was captured in this note.';
+  }
+  if (category === 'engine') {
+    return 'Engine-state residue for ' + engineMemoryContextLabel(node) + ' was captured in this note.';
+  }
+  if (category === 'recovery') {
+    return 'Recovery residue for this workspace was captured in this note.';
+  }
+  if (category === 'frontier') {
+    return 'Founder review residue for this bounded frontier result was captured in this note.';
+  }
+  return 'Operational residue was captured in this note.';
+}
+
+function workflowMemoryReturnStateLabel(node) {
+  if (
+    workflowMemoryHasGlyph(node, 'return') ||
+    workflowMemoryHasGlyph(node, 'recursive_return') ||
+    ['setup', 'engine', 'recovery', 'frontier', 'skill'].includes(workflowMemoryCategory(node))
+  ) {
+    return 'Returned into ChipOS memory and visible workflow history.';
+  }
+  return '';
+}
+
+function workflowMemoryConsentBoundaryLabel(node) {
+  if (setupMemoryStatus(node) === 'awaiting_approval' || workflowMemoryHasGlyph(node, 'consent')) {
+    return 'Founder consent was still required before movement could continue.';
+  }
+  if (workflowMemoryCategory(node) === 'recovery' && recoveryMemoryStatus(node) === 'recovery_required') {
+    return 'Further live movement is gated until recovery review is complete.';
+  }
+  if (workflowMemoryCategory(node) === 'frontier' && frontierMemoryDecision(node) === 'manual_follow_up') {
+    return 'Founder follow-up kept this result from being treated as safe to continue.';
+  }
+  return '';
+}
+
+function workflowMemoryMovementStateLabel(node) {
+  const category = workflowMemoryCategory(node);
+  if (category === 'setup') {
+    const status = setupMemoryStatus(node);
+    if (status === 'awaiting_approval') return 'Movement stopped at a founder approval checkpoint.';
+    if (status === 'paused') return 'Movement paused after ChipOS shaped the next setup move.';
+    if (status === 'resumed') return 'Movement reopened and ChipOS can continue this setup path.';
+    if (status === 'completed') return 'Movement completed and handed its result back into history.';
+    if (status === 'failed') return 'Movement stopped at a failure boundary and needs review.';
+  }
+  if (category === 'engine') {
+    const status = engineMemoryStatus(node);
+    if (status === 'installing') return 'ChipOS is still moving through this engine path.';
+    if (status === 'connected') return 'ChipOS completed this engine movement and made the path available.';
+    if (status === 'degraded') return 'ChipOS recorded that this engine path degraded after movement.';
+    if (status === 'disconnected') return 'ChipOS recorded that this engine path lost continuity.';
+  }
+  if (category === 'recovery') {
+    const status = recoveryMemoryStatus(node);
+    if (status === 'recovery_required') return 'Live movement is blocked until recovery is reviewed.';
+    if (status === 'rollback_available') return 'Movement can continue, but ChipOS kept a rollback path visible.';
+    if (status === 'healthy') return 'Recovery movement returned to a stable state.';
+  }
+  return '';
+}
+
+function localSetupMemoryAction(node) {
+  const kind = setupMemoryStepKind(node);
+  if (!['install_local_runtime', 'install_local_small_model', 'install_local_strong_model'].includes(kind)) return '';
+  return setupMemoryLifecycle(node) === 'recovery' ? 'repair' : 'finish';
+}
+
+function localSetupMemoryActionLabel(node) {
+  const action = localSetupMemoryAction(node);
+  if (action === 'repair') return 'Repair local path';
+  if (action === 'finish') return 'Finish local setup';
+  return '';
+}
+
+function localWorkflowMemoryAction(node) {
+  const kind = engineMemoryKind(node);
+  if (kind !== 'local_small' && kind !== 'local_strong') return '';
+  const status = engineMemoryStatus(node);
+  const lifecycle = engineMemoryLifecycle(node);
+  if (status === 'degraded' || status === 'disconnected') return 'repair';
+  if (status === 'installing') return lifecycle === 'recovery' ? 'repair' : 'finish';
+  if (status === 'connected' && lifecycle === 'bringup') return 'finish';
+  if (status === 'connected' && lifecycle === 'recovery') return 'repair';
+  return '';
+}
+
+function localWorkflowMemoryActionLabel(node) {
+  const action = localWorkflowMemoryAction(node);
+  if (action === 'repair') return 'Repair local path';
+  if (action === 'finish') return 'Finish local setup';
+  return '';
 }
 
 function skillMemoryStatus(node) {
@@ -3068,6 +3689,9 @@ async function refreshBootstrap(options) {
   if (refreshGuidanceToo || !state.guidance) {
     await refreshGuidance();
   }
+  if (!state.companyPolicy) {
+    await refreshCompanyPolicy({ renderAfter: false });
+  }
   if (refreshWorkerSessionsToo && (state.workerSessionsLoaded || state.selectedWorkerSessionId)) {
     await refreshWorkerSessions();
   } else if (includeHistory) {
@@ -3086,6 +3710,15 @@ async function refreshBootstrap(options) {
     render();
   }
   scheduleEngineStateRefresh();
+}
+
+async function refreshCompanyPolicy(options) {
+  if (!state.companyId || !hasActiveAuth()) return;
+  const renderAfter = !options || options.renderAfter !== false;
+  state.companyPolicy = await requestJson(policyPath());
+  if (renderAfter) {
+    render();
+  }
 }
 
 async function refreshFrontiers(options) {
@@ -3215,6 +3848,12 @@ function findStarterSkillElement(packageId) {
   }) || null;
 }
 
+function findImportedSkillElement(installationId) {
+  return Array.from(document.querySelectorAll('[data-imported-skill-installation-id]')).find(function (element) {
+    return element.getAttribute('data-imported-skill-installation-id') === installationId;
+  }) || null;
+}
+
 async function refreshSkillInstallations() {
   if (!state.companyId || !hasActiveAuth()) {
     state.skillInstallations = [];
@@ -3240,6 +3879,34 @@ function findOfficialSkillInstallation(packageId) {
   return (state.skillInstallations || []).find(function (entry) {
     return entry && entry.source === 'official' && entry.packageId === packageId;
   }) || null;
+}
+
+function importedSkillInstallations() {
+  return (state.skillInstallations || []).filter(function (entry) {
+    return entry && entry.source === 'custom' && entry.externalMetadata;
+  });
+}
+
+function skillInstallationStatusClass(status) {
+  if (status === 'installed') return 'pill success';
+  if (status === 'failed' || status === 'disabled') return 'pill warn';
+  return 'pill';
+}
+
+function skillInstallationStatusLabel(status) {
+  return String(status || 'unknown').replaceAll('_', ' ');
+}
+
+function importedSkillRuntimeClass(runtimeStatus) {
+  if (runtimeStatus === 'compatible_metadata_only') return 'pill success';
+  if (runtimeStatus === 'adapter_required') return 'pill warn';
+  return 'pill';
+}
+
+function importedSkillRuntimeLabel(runtimeStatus) {
+  if (runtimeStatus === 'adapter_required') return 'adapter required';
+  if (runtimeStatus === 'compatible_metadata_only') return 'metadata compatible';
+  return 'runtime unknown';
 }
 
 function clearPassiveRefresh(timerKey) {
@@ -3374,13 +4041,24 @@ function hasActiveRunningSetup(snapshot) {
 
 function engineStateSignature(bootstrap) {
   const engine = bootstrap && bootstrap.primaryEngine ? bootstrap.primaryEngine : null;
+  const localInventorySignature = localEngineInventory(bootstrap, null)
+    .map(function (entry) {
+      return [
+        entry.kind || '',
+        entry.status || '',
+        entry.engine && entry.engine.engineId ? entry.engine.engineId : '',
+        entry.engine && entry.engine.updatedAt ? entry.engine.updatedAt : ''
+      ].join(':');
+    })
+    .join('|');
   return [
     bootstrap && bootstrap.operatingMode ? bootstrap.operatingMode : '',
     engine && engine.engineId ? engine.engineId : '',
     engine && engine.kind ? engine.kind : '',
     engine && engine.status ? engine.status : '',
     engine && engine.authMode ? engine.authMode : '',
-    engine && engine.accountLabel ? engine.accountLabel : ''
+    engine && engine.accountLabel ? engine.accountLabel : '',
+    localInventorySignature
   ].join('#');
 }
 
@@ -3428,6 +4106,31 @@ function passiveEngineAction(label) {
   };
 }
 
+function passiveSetupAction(label) {
+  return {
+    label: label,
+    nextAction: {
+      kind: 'review_setup',
+      title: 'Review setup',
+      detail: 'Inspect the background setup plan and local model readiness.'
+    }
+  };
+}
+
+function passiveLocalPathAction(label, mode) {
+  return {
+    label: label,
+    nextAction: {
+      kind: mode === 'repair' ? 'repair_local_path' : 'finish_local_setup',
+      title: mode === 'repair' ? 'Repair local path' : 'Finish local setup',
+      detail:
+        mode === 'repair'
+          ? 'Inspect the degraded or disconnected local runtime or model path before local execution takes over again.'
+          : 'Review the local runtime and model path so prefer local can actually take over in this workspace.'
+    }
+  };
+}
+
 function passiveRecoveryAction(label) {
   return {
     label: label,
@@ -3446,6 +4149,90 @@ function passiveFrontierAction(label, frontierId, shardId, taskId) {
     frontierShardId: shardId,
     frontierTaskId: taskId
   };
+}
+
+function localPathTransitionMode(beforeStatus, afterStatus) {
+  const wasBroken = beforeStatus === 'degraded' || beforeStatus === 'disconnected';
+  if (afterStatus === 'installing') {
+    return wasBroken ? 'repair_started' : 'bringup_started';
+  }
+  if (afterStatus === 'connected') {
+    return wasBroken ? 'recovered' : 'ready';
+  }
+  if (afterStatus === 'degraded' || afterStatus === 'disconnected') {
+    return 'repair_needed';
+  }
+  return '';
+}
+
+function describeLocalEngineStateChange(beforeBootstrap, afterBootstrap) {
+  const kinds = ['local_small', 'local_strong'];
+  for (const kind of kinds) {
+    const beforeEntry = localEngineInventoryEntry(beforeBootstrap, null, kind);
+    const afterEntry = localEngineInventoryEntry(afterBootstrap, null, kind);
+    const beforeStatus = beforeEntry ? beforeEntry.status : 'missing';
+    const afterStatus = afterEntry ? afterEntry.status : 'missing';
+    const label = kind === 'local_strong' ? 'Local strong model' : 'Local fast model';
+    if (beforeStatus === afterStatus) continue;
+    const transitionMode = localPathTransitionMode(beforeStatus, afterStatus);
+
+    if (transitionMode === 'bringup_started') {
+      return {
+        message: 'ChipOS started bringing up the ' + label.toLowerCase() + ' path in the background.',
+        tone: 'info',
+        source: 'engine_state',
+        priority: 'quiet',
+        action: passiveLocalPathAction('Finish local setup', 'finish')
+      };
+    }
+
+    if (transitionMode === 'repair_started') {
+      return {
+        message: 'ChipOS started repairing the ' + label.toLowerCase() + ' path in the background.',
+        tone: 'info',
+        source: 'engine_state',
+        priority: 'quiet',
+        action: passiveLocalPathAction('Repair local path', 'repair')
+      };
+    }
+
+    if (transitionMode === 'ready') {
+      return {
+        message: label + ' completed its first local bring-up and is ready for local-first execution.',
+        tone: 'info',
+        source: 'engine_state',
+        priority: 'quiet',
+        action: passiveLocalPathAction('Finish local setup', 'finish')
+      };
+    }
+
+    if (transitionMode === 'recovered') {
+      return {
+        message: label + ' completed local path recovery and is ready for local-first execution again.',
+        tone: 'info',
+        source: 'engine_state',
+        priority: 'quiet',
+        action: passiveLocalPathAction('Repair local path', 'repair')
+      };
+    }
+
+    if (transitionMode === 'repair_needed' && afterStatus === 'degraded') {
+      return {
+        message: label + ' is degraded. Prefer-local work may stay limited until it recovers.',
+        tone: 'error',
+        action: passiveLocalPathAction('Repair local path', 'repair')
+      };
+    }
+
+    if (transitionMode === 'repair_needed' && afterStatus === 'disconnected') {
+      return {
+        message: label + ' disconnected. Prefer-local work may stay limited until it reconnects.',
+        tone: 'error',
+        action: passiveLocalPathAction('Repair local path', 'repair')
+      };
+    }
+  }
+  return null;
 }
 
 function describeEngineStateChange(beforeBootstrap, afterBootstrap) {
@@ -3698,6 +4485,8 @@ function setupProgressSignature(snapshot) {
 
 function describeSetupProgressChange(beforeSnapshot, afterSnapshot) {
   if (!beforeSnapshot || !afterSnapshot || !beforeSnapshot.plan || !afterSnapshot.plan) return null;
+  const beforeHealthChecks = latestSetupHealthChecks(beforeSnapshot);
+  const afterHealthChecks = latestSetupHealthChecks(afterSnapshot);
 
   if (beforeSnapshot.plan.status !== 'completed' && afterSnapshot.plan.status === 'completed') {
     return {
@@ -3733,14 +4522,93 @@ function describeSetupProgressChange(beforeSnapshot, afterSnapshot) {
     };
   }
 
+  if (afterHealthChecks) {
+    const beforeRuntimeStatus = beforeHealthChecks ? beforeHealthChecks.localRuntimeStatus : 'missing';
+    const afterRuntimeStatus = afterHealthChecks.localRuntimeStatus || 'missing';
+    const beforeFastStatus = beforeHealthChecks ? beforeHealthChecks.localSmallModelStatus : 'missing';
+    const afterFastStatus = afterHealthChecks.localSmallModelStatus || 'missing';
+    const beforeStrongStatus = beforeHealthChecks ? beforeHealthChecks.localStrongModelStatus : 'missing';
+    const afterStrongStatus = afterHealthChecks.localStrongModelStatus || 'missing';
+
+    if (beforeRuntimeStatus !== afterRuntimeStatus) {
+      const transitionMode = localPathTransitionMode(beforeRuntimeStatus, afterRuntimeStatus);
+      return {
+        message:
+          transitionMode === 'bringup_started'
+            ? 'Local runtime first local bring-up is now running.'
+            : transitionMode === 'repair_started'
+              ? 'Local runtime local path recovery is now running.'
+              : transitionMode === 'ready'
+                ? 'Local runtime completed its first local bring-up and is ready for local execution.'
+                : transitionMode === 'recovered'
+                  ? 'Local runtime completed local path recovery and is ready again.'
+                  : 'Local runtime health is now ' + setupLocalStatusLabel(afterRuntimeStatus) + '.',
+        tone: afterRuntimeStatus === 'degraded' || afterRuntimeStatus === 'disconnected' ? 'error' : 'info',
+        source: 'setup_progress',
+        priority: 'quiet',
+        action:
+          transitionMode === 'repair_started' || transitionMode === 'recovered' || transitionMode === 'repair_needed'
+            ? passiveLocalPathAction('Repair local path', 'repair')
+            : passiveLocalPathAction('Finish local setup', 'finish')
+      };
+    }
+    if (beforeFastStatus !== afterFastStatus) {
+      const transitionMode = localPathTransitionMode(beforeFastStatus, afterFastStatus);
+      return {
+        message:
+          transitionMode === 'bringup_started'
+            ? 'Local fast first local bring-up is now running.'
+            : transitionMode === 'repair_started'
+              ? 'Local fast local path recovery is now running.'
+              : transitionMode === 'ready'
+                ? 'Local fast completed its first local bring-up and is ready for local execution.'
+                : transitionMode === 'recovered'
+                  ? 'Local fast completed local path recovery and is ready again.'
+                  : 'Local fast health is now ' + setupLocalStatusLabel(afterFastStatus) + '.',
+        tone: afterFastStatus === 'degraded' || afterFastStatus === 'disconnected' ? 'error' : 'info',
+        source: 'setup_progress',
+        priority: 'quiet',
+        action:
+          transitionMode === 'repair_started' || transitionMode === 'recovered' || transitionMode === 'repair_needed'
+            ? passiveLocalPathAction('Repair local path', 'repair')
+            : passiveLocalPathAction('Finish local setup', 'finish')
+      };
+    }
+    if (beforeStrongStatus !== afterStrongStatus) {
+      const transitionMode = localPathTransitionMode(beforeStrongStatus, afterStrongStatus);
+      return {
+        message:
+          transitionMode === 'bringup_started'
+            ? 'Local strong first local bring-up is now running.'
+            : transitionMode === 'repair_started'
+              ? 'Local strong local path recovery is now running.'
+              : transitionMode === 'ready'
+                ? 'Local strong completed its first local bring-up and is ready for local execution.'
+                : transitionMode === 'recovered'
+                  ? 'Local strong completed local path recovery and is ready again.'
+                  : 'Local strong health is now ' + setupLocalStatusLabel(afterStrongStatus) + '.',
+        tone: afterStrongStatus === 'degraded' || afterStrongStatus === 'disconnected' ? 'error' : 'info',
+        source: 'setup_progress',
+        priority: 'quiet',
+        action:
+          transitionMode === 'repair_started' || transitionMode === 'recovered' || transitionMode === 'repair_needed'
+            ? passiveLocalPathAction('Repair local path', 'repair')
+            : passiveLocalPathAction('Finish local setup', 'finish')
+      };
+    }
+  }
+
   const beforeSteps = setupStepLookup(beforeSnapshot);
   for (const step of afterSnapshot.steps || []) {
     if (!step || !step.setupStepId) continue;
     const previous = beforeSteps.get(String(step.setupStepId));
     if (!previous) continue;
     if (previous.status !== 'completed' && step.status === 'completed') {
+      const completionMessage =
+        setupLocalCompletionMessage(step) ||
+        'ChipOS finished setup step "' + step.title + '".';
       return {
-        message: 'ChipOS finished setup step "' + step.title + '".',
+        message: completionMessage,
         tone: 'info',
         source: 'setup_progress',
         priority: 'quiet',
@@ -3751,8 +4619,11 @@ function describeSetupProgressChange(beforeSnapshot, afterSnapshot) {
       };
     }
     if (!previous.needsFounderAttention && step.needsFounderAttention) {
+      const attentionMessage =
+        setupLocalAttentionMessage(step) ||
+        'ChipOS needs your attention for setup step "' + step.title + '".';
       return {
-        message: 'ChipOS needs your attention for setup step "' + step.title + '".',
+        message: attentionMessage,
         tone: 'error',
         action: step.recommendedAction
           ? {
@@ -3861,7 +4732,8 @@ async function refreshPassiveEngineState() {
   render();
   const notice = selectPassiveBootstrapNotice([
     describeRecoveryStateChange(previousBootstrap, nextBootstrap),
-    describeEngineStateChange(previousBootstrap, nextBootstrap)
+    describeEngineStateChange(previousBootstrap, nextBootstrap),
+    describeLocalEngineStateChange(previousBootstrap, nextBootstrap)
   ]);
   if (notice) {
     if (notice.priority === 'quiet') {
@@ -3982,7 +4854,7 @@ function scheduleFrontierProgressRefresh() {
 
 async function syncSetupProgressSnapshot(snapshot, options) {
   state.setupProgress = snapshot;
-  if (setupHasStarterSkills(state.setupProgress)) {
+  if (state.companyId && hasActiveAuth()) {
     await refreshSkillInstallations();
   } else {
     state.skillInstallations = [];
@@ -4007,9 +4879,21 @@ async function applySetupProgressSnapshot(snapshot, options) {
 
 function applyVerifiedPrimaryEngine(engine) {
   if (!state.bootstrap || !engine) return;
+  const currentEngines = state.bootstrap.engines ? state.bootstrap.engines.slice() : [];
+  const existingIndex = currentEngines.findIndex(function (entry) {
+    if (!entry) return false;
+    if (entry.engineId && entry.engineId === engine.engineId) return true;
+    return entry.kind === engine.kind && (entry.kind === 'codex' || entry.kind === 'claude_code');
+  });
+  if (existingIndex >= 0) {
+    currentEngines[existingIndex] = engine;
+  } else {
+    currentEngines.push(engine);
+  }
   state.bootstrap = {
     ...state.bootstrap,
     primaryEngine: engine,
+    engines: currentEngines,
     operatingMode: operatingModeForEngine(engine)
   };
   scheduleEngineStateRefresh();
@@ -4092,6 +4976,24 @@ async function revealStarterSkillArtifact(packageId, options) {
       return revealSetupStep(options.setupStepId, options);
     }
     return false;
+  }
+  element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  return true;
+}
+
+async function revealImportedSkillInstallation(installationId, options) {
+  if (!installationId) return false;
+  let element = findImportedSkillElement(installationId);
+  if (!element && options && options.refreshFirst) {
+    await refreshSkillInstallations();
+    render();
+    element = findImportedSkillElement(installationId);
+  }
+  if (!element || !element.scrollIntoView) {
+    const host = $('imported-skills');
+    if (!host || !host.scrollIntoView) return false;
+    host.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return true;
   }
   element.scrollIntoView({ behavior: 'smooth', block: 'center' });
   return true;
@@ -4360,6 +5262,71 @@ async function approveStarterSkillInstall(packageId, title) {
     setTaskStatus('Starter skill "' + skillTitle + '" is queued for installation.', 'info');
   } catch (error) {
     setTaskStatus(error && error.message ? error.message : 'Could not queue this starter skill.', 'error');
+  }
+}
+
+async function reviewImportedSkillAdapter(installationId, title) {
+  if (!state.companyId || !hasActiveAuth()) {
+    setTaskStatus('Connect to ChipOS first.', 'error');
+    return;
+  }
+  const skillTitle = title || installationId;
+  setTaskStatus('Running adapter review for "' + skillTitle + '"...', 'info');
+  try {
+    const installation = await requestJson(
+      '/companies/' + encodeURIComponent(state.companyId) + '/skills/' + encodeURIComponent(installationId) + '/review-adapter',
+      {
+        method: 'POST',
+        body: {
+          promoteInstalled: true
+        }
+      }
+    );
+    await applyKnownSkillInstallation(installation, {
+      ensureSetupProgress: false,
+      refreshGuidanceToo: true
+    });
+    setTaskStatus('Adapter review finished for "' + skillTitle + '".', 'info');
+  } catch (error) {
+    setTaskStatus(error && error.message ? error.message : 'Could not review this imported skill.', 'error');
+  }
+}
+
+async function importOpenClawSkillFromForm() {
+  if (!state.companyId || !hasActiveAuth()) {
+    setTaskStatus('Connect to ChipOS first.', 'error');
+    return;
+  }
+  const referenceInput = $('imported-skill-reference');
+  const reference = String(referenceInput && referenceInput.value ? referenceInput.value : '').trim();
+  if (!reference) {
+    setTaskStatus('Enter a local path or https reference first.', 'error');
+    return;
+  }
+  setTaskStatus('Importing OpenClaw skill metadata...', 'info');
+  $('import-openclaw-skill-button').disabled = true;
+  try {
+    const installation = await requestJson(
+      '/companies/' + encodeURIComponent(state.companyId) + '/skills/import/openclaw',
+      {
+        method: 'POST',
+        body: {
+          reference: reference
+        }
+      }
+    );
+    if (referenceInput) {
+      referenceInput.value = '';
+    }
+    await applyKnownSkillInstallation(installation, {
+      ensureSetupProgress: false,
+      refreshGuidanceToo: true
+    });
+    setTaskStatus('Imported OpenClaw skill metadata. Review it in the Imported Skills panel.', 'info');
+  } catch (error) {
+    setTaskStatus(error && error.message ? error.message : 'Could not import this OpenClaw skill.', 'error');
+  } finally {
+    $('import-openclaw-skill-button').disabled = false;
   }
 }
 
@@ -5369,6 +6336,31 @@ async function saveEngineConnection() {
   }
 }
 
+async function saveCompanyPolicy() {
+  if (!state.companyId || !hasActiveAuth()) {
+    setPolicyStatus('Connect to ChipOS first.', 'error');
+    return;
+  }
+  const saveButton = $('save-policy-button');
+  const executionBias = $('policy-execution-bias').value || 'prefer_local';
+  saveButton.disabled = true;
+  setPolicyStatus('Saving execution policy...', 'info');
+  try {
+    state.companyPolicy = await requestJson(policyPath(), {
+      method: 'PUT',
+      body: {
+        executionBias: executionBias
+      }
+    });
+    render();
+    setPolicyStatus('Execution policy updated for this company.', 'info');
+  } catch (error) {
+    setPolicyStatus(error && error.message ? error.message : 'Could not save execution policy.', 'error');
+  } finally {
+    saveButton.disabled = false;
+  }
+}
+
 async function switchChannel(channelId) {
   if (!channelId || !state.companyId || !state.workspaceId || !hasActiveAuth()) {
     setTaskStatus('Connect to ChipOS first.', 'error');
@@ -5561,10 +6553,20 @@ async function performNextAction(action) {
       setEngineStatus('Review the primary engine details and save to reconnect ChipOS.', 'info');
       return;
     }
+    if (action.kind === 'finish_local_setup') {
+      const targetKind = await focusLocalSetupFlow('finish');
+      setTaskStatus(setupLocalFocusMessage(targetKind, 'finish'), 'info');
+      return;
+    }
     if (action.kind === 'inspect_task' && action.taskId) {
       await loadTaskDetail(action.taskId);
       document.getElementById('task-detail').scrollIntoView({ behavior: 'smooth', block: 'center' });
       setTaskStatus('The linked task is ready to inspect below.', 'info');
+      return;
+    }
+    if (action.kind === 'repair_local_path') {
+      const targetKind = await focusLocalSetupFlow('repair');
+      setTaskStatus(setupLocalFocusMessage(targetKind, 'repair'), 'info');
       return;
     }
     if (action.kind === 'retry_frontier' && action.frontierId && action.frontierShardId) {
@@ -5586,6 +6588,22 @@ async function performNextAction(action) {
       }
       document.getElementById('frontier-detail').scrollIntoView({ behavior: 'smooth', block: 'center' });
       setTaskStatus('Frontier review details are ready below.', 'info');
+      return;
+    }
+    if (action.kind === 'review_imported_skills') {
+      if (action.installationId) {
+        await revealImportedSkillInstallation(action.installationId, {
+          refreshFirst: true
+        });
+      } else {
+        await refreshSkillInstallations();
+        render();
+        const host = $('imported-skills');
+        if (host && host.scrollIntoView) {
+          host.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }
+      setTaskStatus('Imported skill details are ready below.', 'info');
       return;
     }
     if (action.kind === 'review_recovery') {
@@ -5768,12 +6786,29 @@ function renderSetupProgress() {
   const nextExecutableStep = (snapshot.steps || []).find(function (step) {
     return step && step.actionable;
   });
+  const stageSummary = snapshot.stageSummary || {
+    bootstrapCoreTotal: 0,
+    bootstrapCoreCompleted: 0,
+    selfExpansionTotal: 0,
+    selfExpansionCompleted: 0,
+    currentStage: ''
+  };
+  const glyphState = snapshot.glyphState || null;
+  const currentLocalReadiness = setupLocalReadinessNote(snapshot.currentStep, state.bootstrap || null, snapshot);
+  const currentLocalMode = setupLocalLifecycleLabel(snapshot.currentStep);
 
   host.innerHTML =
     '<div class="pill-row">' +
       '<span class="pill">Status: ' + escapeHtml(snapshot.plan.status) + '</span>' +
       '<span class="pill">Progress: ' + escapeHtml(String(snapshot.plan.percentComplete)) + '%</span>' +
       '<span class="pill">Founder can chat: ' + (snapshot.founderCanChat ? 'yes' : 'not yet') + '</span>' +
+      (
+        stageSummary.currentStage
+          ? '<span class="' + escapeHtml(setupStagePillClass(stageSummary.currentStage)) + '">Current stage: ' + escapeHtml(setupStageLabel(stageSummary.currentStage)) + '</span>'
+          : ''
+      ) +
+      '<span class="pill source setup-progress">Bootstrap core: ' + escapeHtml(String(stageSummary.bootstrapCoreCompleted)) + '/' + escapeHtml(String(stageSummary.bootstrapCoreTotal)) + '</span>' +
+      '<span class="pill source starter-skill-install">Self expansion: ' + escapeHtml(String(stageSummary.selfExpansionCompleted)) + '/' + escapeHtml(String(stageSummary.selfExpansionTotal)) + '</span>' +
     '</div>' +
     '<div class="' + escapeHtml(setupSummaryCardClass(snapshot.plan.status)) + '">' +
       '<h3>' + escapeHtml(snapshot.plan.currentStepTitle || 'Waiting for the next expansion step') + '</h3>' +
@@ -5786,11 +6821,27 @@ function renderSetupProgress() {
               : 'ChipOS is ready and can keep improving the server environment in the background.'
         ) +
       '</p>' +
+      (
+        currentLocalReadiness
+          ? '<p class="setup-note"><strong>Local readiness:</strong> ' + escapeHtml(currentLocalReadiness) + '</p>'
+          : ''
+      ) +
+      (
+        currentLocalMode
+          ? '<p class="setup-note"><strong>Local mode:</strong> ' + escapeHtml(currentLocalMode) + '</p>'
+          : ''
+      ) +
       '<div class="task-meta">' +
         '<span>ETA: ' + escapeHtml(String(snapshot.plan.estimatedMinutesRemaining)) + ' min</span>' +
         '<span>Phase: ' + escapeHtml(snapshot.plan.phase) + '</span>' +
         '<span>Plan: ' + escapeHtml(snapshot.plan.setupPlanId) + '</span>' +
       '</div>' +
+      '<p class="setup-note"><strong>Execution boundary:</strong> ' + escapeHtml(setupBoundaryLabel(snapshot)) + '</p>' +
+      (
+        glyphState
+          ? '<p class="setup-note"><strong>Milestone state:</strong> ' + escapeHtml(glyphState.milestone.summary) + '</p>'
+          : ''
+      ) +
       (
         snapshot.plan.lastErrorSummary
           ? '<p class="setup-note setup-note--attention"><strong>Last error:</strong> ' + escapeHtml(snapshot.plan.lastErrorSummary) + '</p>'
@@ -5825,11 +6876,34 @@ function renderSetupProgress() {
       ) +
       '</div>' +
     '</div>' +
+    (
+      glyphState
+        ? '<div class="task-card">' +
+            '<h3>Setup glyph state</h3>' +
+            '<p><strong>Protected base:</strong> ' + escapeHtml(glyphState.protectedBase.state + ' - ' + glyphState.protectedBase.summary) + '</p>' +
+            '<p><strong>Company layer:</strong> ' + escapeHtml(glyphState.companyLayer.state + ' - ' + glyphState.companyLayer.summary) + '</p>' +
+            '<p><strong>Consent:</strong> ' + escapeHtml(glyphState.consent.state + ' - ' + glyphState.consent.summary) + '</p>' +
+            '<p><strong>Movement:</strong> ' + escapeHtml(glyphState.movement.state + ' - ' + glyphState.movement.summary) + '</p>' +
+            '<p><strong>Residue:</strong> ' + escapeHtml(glyphState.residue.state + ' - ' + glyphState.residue.summary) + '</p>' +
+            '<p><strong>Return:</strong> ' + escapeHtml(glyphState.return.state + ' - ' + glyphState.return.summary) + '</p>' +
+            '<p><strong>Becoming:</strong> ' + escapeHtml(glyphState.becoming.glyph + ' ' + glyphState.becoming.summary) + '</p>' +
+            '<p><strong>Core law:</strong> ' +
+              escapeHtml(
+                'No movement without consent = ' +
+                  (glyphState.laws && glyphState.laws.noMovementWithoutConsent ? 'kept' : 'broken') +
+                  '; No becoming without return = ' +
+                  (glyphState.laws && glyphState.laws.noBecomingWithoutReturn ? 'kept' : 'broken')
+              ) +
+            '</p>' +
+          '</div>'
+        : ''
+    ) +
     snapshot.steps
       .map(function (step) {
         return '' +
           '<div class="' + escapeHtml(setupStepCardClass(step)) + '" data-setup-kind="' + escapeHtml(step.kind) + '" data-setup-step-card-id="' + escapeHtml(step.setupStepId) + '">' +
             '<div class="pill-row">' +
+              '<span class="' + escapeHtml(setupStagePillClass(step.stage)) + '">' + escapeHtml(setupStageLabel(step.stage)) + '</span>' +
               '<span class="pill">' + escapeHtml(step.status) + '</span>' +
               '<span class="pill">' + escapeHtml(step.readiness || 'pending') + '</span>' +
               (step.actionable ? '<span class="pill success">next</span>' : '') +
@@ -5841,6 +6915,16 @@ function renderSetupProgress() {
             (
               step.readinessReason
                 ? '<p class="setup-note"><strong>Status detail:</strong> ' + escapeHtml(step.readinessReason) + '</p>'
+                : ''
+            ) +
+            (
+              setupLocalReadinessNote(step, state.bootstrap || null, snapshot)
+                ? '<p class="setup-note"><strong>Local readiness:</strong> ' + escapeHtml(setupLocalReadinessNote(step, state.bootstrap || null, snapshot)) + '</p>'
+                : ''
+            ) +
+            (
+              setupLocalLifecycleLabel(step)
+                ? '<p class="setup-note"><strong>Local mode:</strong> ' + escapeHtml(setupLocalLifecycleLabel(step)) + '</p>'
                 : ''
             ) +
             (
@@ -5980,6 +7064,112 @@ function renderSetupProgress() {
   });
 }
 
+function renderImportedSkills() {
+  const host = $('imported-skills');
+  if (!state.companyId || !hasActiveAuth()) {
+    host.innerHTML = '<div class="empty-state">Connect first to inspect imported external skills.</div>';
+    return;
+  }
+  const skills = importedSkillInstallations();
+  if (!skills.length) {
+    host.innerHTML = '<div class="empty-state">No imported external skills are stored for this company yet.</div>';
+    return;
+  }
+  host.innerHTML = skills
+    .map(function (installation) {
+      const metadata = installation.externalMetadata || {};
+      const requiredPermissions = Array.isArray(metadata.requiredPermissions)
+        ? metadata.requiredPermissions.filter(Boolean)
+        : [];
+      const adapterReviewNotes = Array.isArray(metadata.adapterReviewNotes)
+        ? metadata.adapterReviewNotes.filter(Boolean)
+        : [];
+      return '' +
+        '<div class="task-card" data-imported-skill-installation-id="' + escapeHtml(installation.installationId) + '">' +
+          '<div class="pill-row">' +
+            '<span class="' + escapeHtml(skillInstallationStatusClass(installation.status)) + '">' +
+              escapeHtml(skillInstallationStatusLabel(installation.status)) +
+            '</span>' +
+            '<span class="pill source">' + escapeHtml((metadata.ecosystem || 'external') + ' import') + '</span>' +
+            '<span class="' + escapeHtml(importedSkillRuntimeClass(metadata.runtimeStatus)) + '">' +
+              escapeHtml(importedSkillRuntimeLabel(metadata.runtimeStatus)) +
+            '</span>' +
+          '</div>' +
+          '<h3>' + escapeHtml(installation.title || installation.packageId || 'Imported skill') + '</h3>' +
+          '<p>' + escapeHtml(installation.summary || 'Imported external skill metadata is now stored inside ChipOS governance.') + '</p>' +
+          '<div class="task-meta">' +
+            '<span>Reference: ' + escapeHtml(metadata.sourceReference || 'n/a') + '</span>' +
+            '<span>Format: ' + escapeHtml(metadata.manifestFormat || 'n/a') + '</span>' +
+            (metadata.mappedAppId ? '<span>Mapped app: ' + escapeHtml(metadata.mappedAppId) + '</span>' : '') +
+            (metadata.mappedSkillId ? '<span>Mapped skill: ' + escapeHtml(metadata.mappedSkillId) + '</span>' : '') +
+            (metadata.mappedLane ? '<span>Lane: ' + escapeHtml(metadata.mappedLane) + '</span>' : '') +
+            (metadata.version ? '<span>Version: ' + escapeHtml(metadata.version) + '</span>' : '') +
+            (metadata.entrypoint ? '<span>Entrypoint: ' + escapeHtml(metadata.entrypoint) + '</span>' : '') +
+          '</div>' +
+          (
+            requiredPermissions.length
+              ? '<p class="setup-note"><strong>Requested permissions:</strong> ' + escapeHtml(requiredPermissions.join(', ')) + '</p>'
+              : ''
+          ) +
+          (
+            metadata.adapterReviewSummary
+              ? '<p class="setup-note"><strong>Review summary:</strong> ' + escapeHtml(metadata.adapterReviewSummary) + '</p>'
+              : ''
+          ) +
+          (
+            adapterReviewNotes.length
+              ? '<p class="setup-note"><strong>Review notes:</strong> ' + escapeHtml(adapterReviewNotes.join(' ')) + '</p>'
+              : ''
+          ) +
+          (
+            installation.failureReason
+              ? '<p class="setup-note setup-note--attention"><strong>Install state:</strong> ' + escapeHtml(installation.failureReason) + '</p>'
+              : metadata.adapterReviewStatus === 'compatible'
+                ? '<p class="setup-note"><strong>Adapter review:</strong> ChipOS mapped this import into ' +
+                    escapeHtml(metadata.mappedAppId || 'a governed app') +
+                    (metadata.mappedLane ? ' on the ' + escapeHtml(metadata.mappedLane) + ' lane.' : '.') +
+                  '</p>'
+              : metadata.runtimeStatus === 'adapter_required'
+                ? '<p class="setup-note setup-note--attention"><strong>Adapter review:</strong> Imported OpenClaw skills stay in a governed holding state until ChipOS has a dedicated adapter.</p>'
+                : '<p class="setup-note"><strong>Install state:</strong> ChipOS imported the metadata and kept it inside the governed skill lifecycle.</p>'
+          ) +
+          '<div class="connection-actions">' +
+            (
+              metadata.adapterReviewStatus !== 'compatible' || installation.status !== 'installed'
+                ? '<button type="button" class="ghost" data-imported-skill-review-installation-id="' + escapeHtml(installation.installationId) + '"' +
+                    ' data-imported-skill-review-title="' + escapeHtml(installation.title || installation.packageId || installation.installationId) + '"' +
+                  '>' + escapeHtml(metadata.adapterReviewStatus === 'blocked' ? 'Review again' : 'Run adapter review') + '</button>'
+                : ''
+            ) +
+            '<button type="button" class="ghost" data-imported-skill-history-installation-id="' + escapeHtml(installation.installationId) + '"' +
+              ' data-imported-skill-history-title="' + escapeHtml(installation.title || installation.packageId || installation.installationId) + '"' +
+            '>Related history</button>' +
+          '</div>' +
+        '</div>';
+    })
+    .join('');
+  host.querySelectorAll('[data-imported-skill-review-installation-id]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      const installationId = button.getAttribute('data-imported-skill-review-installation-id') || '';
+      const title = button.getAttribute('data-imported-skill-review-title') || installationId;
+      reviewImportedSkillAdapter(installationId, title);
+    });
+  });
+  host.querySelectorAll('[data-imported-skill-history-installation-id]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      const installationId = button.getAttribute('data-imported-skill-history-installation-id') || '';
+      const title = button.getAttribute('data-imported-skill-history-title') || installationId;
+      focusWorkflowMemoryContext({
+        relationshipId: installationId,
+        category: 'skill',
+        label: 'History for imported skill "' + title + '"'
+      }).catch(function (error) {
+        setTaskStatus(error && error.message ? error.message : 'Could not load imported skill history.', 'error');
+      });
+    });
+  });
+}
+
 function renderChannels() {
   const host = $('channels');
   if (!state.companyId || !state.workspaceId) {
@@ -6055,6 +7245,36 @@ function renderEnginePanel() {
   const accountSummary = engine.accountLabel ? ' (' + engine.accountLabel + ')' : '';
   const authSummary = engine.authMode === 'api_key' ? 'verified with API key' : 'verified through the installed subscription gateway';
   setEngineStatus('Primary engine is ' + engineState + ' as ' + engine.kind + accountSummary + ' and ' + authSummary + '.', 'info');
+}
+
+function renderPolicyPanel() {
+  const policy = state.companyPolicy || null;
+  const saveButton = $('save-policy-button');
+  const biasField = $('policy-execution-bias');
+  renderPolicyEngineReadiness();
+  if (!state.companyId || !state.workspaceId) {
+    biasField.value = 'prefer_local';
+    saveButton.disabled = true;
+    setPolicyStatus('Connect a company first to control execution bias.', 'info');
+    return;
+  }
+  biasField.value = policy && policy.executionBias ? policy.executionBias : 'prefer_local';
+  saveButton.disabled = false;
+  if (!policy) {
+    setPolicyStatus('Execution policy is loading for this company.', 'info');
+    return;
+  }
+  const readiness = localEngineReadinessSummary(state.bootstrap || null, policy, state.setupProgress || null);
+  const biasLabel =
+    policy.executionBias === 'prefer_cloud'
+      ? 'prefer primary engine'
+      : policy.executionBias === 'balanced'
+        ? 'balanced'
+        : 'prefer local';
+  setPolicyStatus(
+    'Current execution bias is ' + biasLabel + '. ' + readiness.message,
+    'info'
+  );
 }
 
 function renderWarnings() {
@@ -6803,17 +8023,31 @@ function renderWorkflowMemory() {
       const setupStatusLabel = setupMemoryStatusLabel(node);
       const setupStatusClass = setupMemoryStatusClass(node);
       const setupContextLabel = setupMemoryStepKindLabel(node);
+      const setupLifecycleLabel = setupMemoryLifecycleLabel(node);
       const skillStatusLabel = skillMemoryStatusLabel(node);
       const skillStatusClass = skillMemoryStatusClass(node);
       const skillSourceLabel = skillMemorySourceLabel(node);
+      const glyphTrailLabel = workflowMemoryGlyphTrail(node);
+      const residueLabel = workflowMemoryResidueLabel(node);
+      const returnStateLabel = workflowMemoryReturnStateLabel(node);
+      const consentBoundaryLabel = workflowMemoryConsentBoundaryLabel(node);
+      const movementStateLabel = workflowMemoryMovementStateLabel(node);
       const engineStatusLabel = engineMemoryStatusLabel(node);
       const engineStatusClass = engineMemoryStatusClass(node);
       const engineContextLabel = engineMemoryContextLabel(node);
+      const engineLifecycleLabel = engineMemoryLifecycleLabel(node);
       const engineDetail = engineMemoryDetail(node);
       const recoveryStatusLabel = recoveryMemoryStatusLabel(node);
       const recoveryStatusClass = recoveryMemoryStatusClass(node);
       const recoveryReferenceLabel = recoveryMemoryReferenceLabel(node);
-      const shouldOfferEngineReconnect = isEngineNote && ['disconnected', 'degraded', 'installing'].includes(engineMemoryStatus(node));
+      const shouldOfferEngineReconnect =
+        isEngineNote &&
+        engineMemoryKind(node) === 'primary_engine' &&
+        ['disconnected', 'degraded', 'installing'].includes(engineMemoryStatus(node));
+      const localSetupAction = isSetupNote ? localSetupMemoryAction(node) : '';
+      const localSetupActionLabel = isSetupNote ? localSetupMemoryActionLabel(node) : '';
+      const localEngineAction = isEngineNote ? localWorkflowMemoryAction(node) : '';
+      const localEngineActionLabel = isEngineNote ? localWorkflowMemoryActionLabel(node) : '';
       const noteStatusClass =
         isEngineNote
           ? engineStatusClass
@@ -6880,14 +8114,26 @@ function renderWorkflowMemory() {
                   '</div>' +
                   (
                     isEngineNote
-                      ? '<p class="setup-note"><strong>Engine context:</strong> ' + escapeHtml(engineContextLabel) + '</p>' +
+                        ? '<p class="setup-note"><strong>Engine context:</strong> ' + escapeHtml(engineContextLabel) + '</p>' +
+                          (
+                            engineLifecycleLabel
+                              ? '<p class="setup-note"><strong>Lifecycle:</strong> ' + escapeHtml(engineLifecycleLabel) + '</p>'
+                            : ''
+                        ) +
                         (
                           shouldOfferEngineReconnect && engineDetail
                             ? '<p class="setup-note setup-note--attention"><strong>Latest engine detail:</strong> ' + escapeHtml(engineDetail) + '</p>'
+                            : localEngineAction && engineDetail
+                              ? '<p class="setup-note setup-note--attention"><strong>Latest local detail:</strong> ' + escapeHtml(engineDetail) + '</p>'
                             : ''
                         )
                       : isSetupNote
-                        ? '<p class="setup-note"><strong>Setup context:</strong> ' + escapeHtml(setupContextLabel) + '</p>'
+                        ? '<p class="setup-note"><strong>Setup context:</strong> ' + escapeHtml(setupContextLabel) + '</p>' +
+                          (
+                            setupLifecycleLabel
+                              ? '<p class="setup-note"><strong>Lifecycle:</strong> ' + escapeHtml(setupLifecycleLabel) + '</p>'
+                              : ''
+                          )
                       : isSkillNote
                         ? '<p class="setup-note"><strong>Skill context:</strong> ' + escapeHtml(skillSourceLabel) + '</p>' +
                           (
@@ -6897,6 +8143,31 @@ function renderWorkflowMemory() {
                           )
                       : isRecoveryNote
                         ? '<p class="setup-note"><strong>Recovery reference:</strong> ' + escapeHtml(recoveryReferenceLabel) + '</p>'
+                      : ''
+                  ) +
+                  (
+                    glyphTrailLabel
+                      ? '<p class="setup-note"><strong>Glyph trail:</strong> ' + escapeHtml(glyphTrailLabel) + '</p>'
+                      : ''
+                  ) +
+                  (
+                    residueLabel
+                      ? '<p class="setup-note"><strong>Semantic residue:</strong> ' + escapeHtml(residueLabel) + '</p>'
+                      : ''
+                  ) +
+                  (
+                    movementStateLabel
+                      ? '<p class="setup-note"><strong>Movement state:</strong> ' + escapeHtml(movementStateLabel) + '</p>'
+                      : ''
+                  ) +
+                  (
+                    consentBoundaryLabel
+                      ? '<p class="setup-note setup-note--attention"><strong>Consent boundary:</strong> ' + escapeHtml(consentBoundaryLabel) + '</p>'
+                      : ''
+                  ) +
+                  (
+                    returnStateLabel
+                      ? '<p class="setup-note"><strong>Return state:</strong> ' + escapeHtml(returnStateLabel) + '</p>'
                       : ''
                   ) +
                   (
@@ -6915,13 +8186,23 @@ function renderWorkflowMemory() {
                               : ''
                           ) +
                           (
+                            localSetupAction
+                              ? '<button type="button" class="ghost" data-workflow-memory-local-action="' + escapeHtml(localSetupAction) + '">' + escapeHtml(localSetupActionLabel) + '</button>'
+                              : ''
+                          ) +
+                          (
                             isSkillNote
                               ? '<button type="button" class="ghost" data-workflow-memory-installation-id="' + escapeHtml(node.relationshipId || '') + '">Open skill</button>'
                               : ''
                           ) +
                           (
-                            isEngineNote
+                            isEngineNote && engineMemoryKind(node) === 'primary_engine'
                               ? '<button type="button" class="ghost" data-workflow-memory-open-engine="1">Open engine</button>'
+                              : ''
+                          ) +
+                          (
+                            localEngineAction
+                              ? '<button type="button" class="ghost" data-workflow-memory-local-action="' + escapeHtml(localEngineAction) + '">' + escapeHtml(localEngineActionLabel) + '</button>'
                               : ''
                           ) +
                           (
@@ -7012,6 +8293,18 @@ function renderWorkflowMemory() {
       const installation = (state.skillInstallations || []).find(function (entry) {
         return entry && entry.installationId === installationId;
       }) || null;
+      if (installation && installation.source !== 'official') {
+        revealImportedSkillInstallation(installation.installationId, {
+          refreshFirst: true
+        }).then(function (revealed) {
+          if (revealed) {
+            setTaskStatus('Imported skill details are ready below.', 'info');
+          }
+        }).catch(function (error) {
+          setTaskStatus(error && error.message ? error.message : 'Could not open this skill detail.', 'error');
+        });
+        return;
+      }
       const packageId = installation && installation.packageId ? installation.packageId : '';
       if (!packageId) {
         refreshSetup(true).then(function () {
@@ -7050,6 +8343,21 @@ function renderWorkflowMemory() {
       document.getElementById('engine-form').scrollIntoView({ behavior: 'smooth', block: 'center' });
       $('engine-account-label').focus();
       setTaskStatus('Primary engine details are ready below.', 'info');
+    });
+  });
+  host.querySelectorAll('[data-workflow-memory-local-action]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      const mode = String(button.getAttribute('data-workflow-memory-local-action') || '');
+      performNextAction({
+        kind: mode === 'repair' ? 'repair_local_path' : 'finish_local_setup',
+        title: mode === 'repair' ? 'Repair local path' : 'Finish local setup',
+        detail:
+          mode === 'repair'
+            ? 'Inspect the degraded or disconnected local runtime or model path before local execution takes over again.'
+            : 'Review the local runtime and model path so prefer local can actually take over in this workspace.'
+      }).catch(function (error) {
+        setTaskStatus(error && error.message ? error.message : 'Could not open local setup details.', 'error');
+      });
     });
   });
   host.querySelectorAll('[data-workflow-memory-connect-engine]').forEach(function (button) {
@@ -7376,6 +8684,7 @@ function renderTaskDetail() {
       : taskMetadata && taskMetadata.source === 'setup_dispatch'
         ? 'setup'
         : 'all';
+  const glyphState = detail.glyphState || null;
   const retrievalNodes = task.retrieval && task.retrieval.nodes ? task.retrieval.nodes : [];
   const auditEvents = detail.auditEvents || [];
   const messages = detail.messages || [];
@@ -7398,9 +8707,36 @@ function renderTaskDetail() {
       '</div>' +
     '</div>' +
     '<div class="task-card">' +
+      '<h3>Glyph State</h3>' +
+      (
+        glyphState
+          ? '<p><strong>Becoming:</strong> ' + escapeHtml(glyphState.becoming.glyph + ' ' + glyphState.becoming.summary) + '</p>' +
+            '<p><strong>Consent:</strong> ' + escapeHtml(glyphState.consent.state + ' - ' + glyphState.consent.summary) + '</p>' +
+            '<p><strong>Movement:</strong> ' + escapeHtml(glyphState.movement.state + ' - ' + glyphState.movement.summary) + '</p>' +
+            '<p><strong>Residue:</strong> ' + escapeHtml(glyphState.residue.state + ' - ' + glyphState.residue.summary) + '</p>' +
+            '<p><strong>Return:</strong> ' + escapeHtml(glyphState.return.state + ' - ' + glyphState.return.summary) + '</p>' +
+            '<p><strong>Core law:</strong> ' +
+              escapeHtml(
+                'No movement without consent = ' +
+                  (glyphState.laws && glyphState.laws.noMovementWithoutConsent ? 'kept' : 'broken') +
+                  '; No becoming without return = ' +
+                  (glyphState.laws && glyphState.laws.noBecomingWithoutReturn ? 'kept' : 'broken')
+              ) +
+            '</p>' +
+            '<p><strong>Heart:</strong> ' + escapeHtml(glyphState.heart.summary) + '</p>'
+          : '<p class="muted">No glyph state projection is available for this task yet.</p>'
+      ) +
+    '</div>' +
+    '<div class="task-card">' +
       '<h3>Plan + Result</h3>' +
       '<p><strong>App:</strong> ' + escapeHtml(task.plan && task.plan.app ? task.plan.app.name : 'unknown') + '</p>' +
       '<p><strong>Skill:</strong> ' + escapeHtml(task.plan && task.plan.skill ? task.plan.skill.name : 'unknown') + '</p>' +
+      '<p><strong>Execution path:</strong> ' + escapeHtml(task.plan && task.plan.executionPath ? task.plan.executionPath : 'n/a') + '</p>' +
+      (
+        task.plan && task.plan.preferredSkillId && task.plan.preferredSkillId !== (task.plan.skill && task.plan.skill.skillId)
+          ? '<p><strong>Installed capability:</strong> ' + escapeHtml(task.plan.preferredSkillId) + '</p>'
+          : ''
+      ) +
       '<p><strong>Risk:</strong> ' + escapeHtml(task.plan && task.plan.risk ? task.plan.risk : 'unknown') + '</p>' +
       '<p><strong>Reason:</strong> ' + escapeHtml(task.plan && task.plan.reasonCode ? task.plan.reasonCode : 'n/a') + '</p>' +
       '<p><strong>Output:</strong> ' + escapeHtml(task.result && task.result.output ? task.result.output : 'No task output captured.') + '</p>' +
@@ -7459,8 +8795,10 @@ function render() {
   renderActiveChannelChrome();
   renderSessionSummary();
   renderSetupProgress();
+  renderImportedSkills();
   renderChannels();
   renderEnginePanel();
+  renderPolicyPanel();
   renderWarnings();
   renderFrontiers();
   renderFrontierDetail();
@@ -7494,6 +8832,11 @@ document.getElementById('task-form').addEventListener('submit', function (event)
   sendTask();
 });
 
+document.getElementById('imported-skill-form').addEventListener('submit', function (event) {
+  event.preventDefault();
+  importOpenClawSkillFromForm();
+});
+
 document.getElementById('task-status-action').addEventListener('click', function () {
   handleTaskStatusAction().catch(function (error) {
     setTaskStatus(error && error.message ? error.message : 'Could not open this setup action.', 'error');
@@ -7503,6 +8846,11 @@ document.getElementById('task-status-action').addEventListener('click', function
 document.getElementById('engine-form').addEventListener('submit', function (event) {
   event.preventDefault();
   saveEngineConnection();
+});
+
+document.getElementById('policy-form').addEventListener('submit', function (event) {
+  event.preventDefault();
+  saveCompanyPolicy();
 });
 
 document.getElementById('open-engine-history-button').addEventListener('click', function () {

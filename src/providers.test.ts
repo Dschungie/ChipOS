@@ -251,6 +251,33 @@ Respond with a concise operational answer suitable for an enterprise workflow.`,
   ]);
 });
 
+test("ProviderRegistry lets the default local provider serve workflow_tool lanes", () => {
+  const registry = new ProviderRegistry({
+    env: {
+      CHIPOS_ALLOW_MOCK_PROVIDERS: "0",
+      CHIPOS_LOCAL_VENDOR: "ollama",
+      CHIPOS_LOCAL_MODEL: "qwen3:8b",
+      CHIPOS_LOCAL_ID: "ollama-local",
+      CHIPOS_LOCAL_REGION: "device",
+    },
+  });
+
+  const request = baseRequest({
+    lane: "workflow_tool",
+    policyDecision: {
+      providerClass: "local",
+      providerRegion: "device",
+      enforcedBy: "installed_local_model_preferred",
+      requiresHumanReview: false,
+      reasonCode: "installed_local_model_preferred",
+    },
+    approvedCloudVendors: [],
+  });
+
+  const provider = registry.resolve(request);
+  assert.equal(provider.id, "ollama-local");
+});
+
 test("ProviderRegistry can load multiple providers and prefer coding-capable cloud providers for codex lane", () => {
   const registry = new ProviderRegistry({
     env: {
