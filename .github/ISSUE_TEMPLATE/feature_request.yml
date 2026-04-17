@@ -1,0 +1,51 @@
+name: Feature request
+description: Propose a new capability for ChipOS.
+title: "feature: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for proposing a feature. Please describe the problem and the outcome you want.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem should ChipOS solve?
+      placeholder: Describe the need and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What would you like ChipOS to do?
+      placeholder: Describe the feature or workflow.
+    validations:
+      required: true
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Affected layer
+      description: Which part of ChipOS would this most likely affect?
+      options:
+        - Company layer / workflow expansion
+        - Protected Chip base
+        - Deployment model or coding-agent behavior
+        - Not sure yet
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      placeholder: Other approaches you considered.
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      placeholder: Links, sketches, or related work.
+    validations:
+      required: false
