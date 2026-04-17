@@ -2,6 +2,7 @@ import type {
   CompanyPolicy,
   CompanyRef,
   DataClassification,
+  ExecutionBias,
   Jurisdiction,
   LaneName,
   PolicyDecision,
@@ -21,6 +22,7 @@ export function classifyDataSensitivity(text: string, explicit?: DataClassificat
 }
 
 function defaultPolicyForJurisdiction(companyId: string, jurisdiction: Jurisdiction): CompanyPolicy {
+  const executionBias: ExecutionBias = "prefer_local";
   switch (jurisdiction) {
     case "EU":
       return {
@@ -28,6 +30,7 @@ function defaultPolicyForJurisdiction(companyId: string, jurisdiction: Jurisdict
         primaryJurisdiction: "EU",
         deploymentMode: "regional_private",
         defaultDataRegion: "eu",
+        executionBias,
         allowedProviderClasses: ["regional", "local"],
         requireLocalForRestrictedData: true,
         allowCrossBorderTransfer: false,
@@ -42,6 +45,7 @@ function defaultPolicyForJurisdiction(companyId: string, jurisdiction: Jurisdict
         primaryJurisdiction: "VN",
         deploymentMode: "sovereign_local",
         defaultDataRegion: "vn",
+        executionBias,
         allowedProviderClasses: ["local"],
         requireLocalForRestrictedData: true,
         allowCrossBorderTransfer: false,
@@ -56,6 +60,7 @@ function defaultPolicyForJurisdiction(companyId: string, jurisdiction: Jurisdict
         primaryJurisdiction: "US",
         deploymentMode: "cloud_shared",
         defaultDataRegion: "us",
+        executionBias,
         allowedProviderClasses: ["cloud", "regional", "local"],
         requireLocalForRestrictedData: false,
         allowCrossBorderTransfer: true,
@@ -71,6 +76,7 @@ function defaultPolicyForJurisdiction(companyId: string, jurisdiction: Jurisdict
         primaryJurisdiction: "GLOBAL",
         deploymentMode: "private_vpc",
         defaultDataRegion: "sg",
+        executionBias,
         allowedProviderClasses: ["regional", "local"],
         requireLocalForRestrictedData: true,
         allowCrossBorderTransfer: false,

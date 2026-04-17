@@ -1,5 +1,5 @@
+import crypto from "node:crypto";
 import path from "node:path";
-import { auditCapability, isCapabilityExtensionRequest } from "./capability-audit.js";
 import { classifyRisk, evaluateConstitution, resolveMovement } from "./constitution.js";
 import type {
   ApiCredential,
@@ -25,6 +25,7 @@ import type {
   FrontierTriageResult,
   FrontierValidationResult,
   FrontierValidationStatus,
+  GlyphSignal,
   OnboardingSnapshot,
   OwnerHandoffToken,
   OwnerProfile,
@@ -78,6 +79,7 @@ import {
   type EngineGatewayRunner,
   verifyAccountLoginEngineConnection,
 } from "./engine-gateway.js";
+import { buildSetupGlyphState, buildTaskGlyphState } from "./glyphs.js";
 import { InstanceStateStore } from "./instance-state.js";
 import { MemoryStore } from "./memory.js";
 import {
@@ -97,9 +99,11 @@ import { RevisionWorkspaceManager } from "./revision-workspace.js";
 import { Runtime } from "./runtime.js";
 import { buildDefaultSetupStepTemplates, buildSetupExecutionPlan, detectSetupEnvironment } from "./setup.js";
 import { KernelStateStore } from "./storage.js";
+import { importOpenClawSkill as importOpenClawSkillPackage } from "./openclaw-skill-importer.js";
+import { resolveCapabilityEngine } from "./decision-engine.js";
 
 function makeTaskId(): string {
-  return `task_${Math.random().toString(36).slice(2, 10)}`;
+  return `task_${crypto.randomBytes(16).toString("hex")}`;
 }
 
 function nowIso(): string {
@@ -146,8 +150,23 @@ function summarizeSetup(snapshot: SetupProgressSnapshot | null): SetupGuidanceSu
     estimatedMinutesRemaining: snapshot.plan.estimatedMinutesRemaining,
     currentStepId: snapshot.plan.currentStepId,
     currentStepTitle: snapshot.plan.currentStepTitle,
+    currentStage: snapshot.stageSummary.currentStage,
     lastErrorSummary: snapshot.plan.lastErrorSummary,
     founderCanChat: snapshot.founderCanChat,
+    stageSummary: snapshot.stageSummary,
+    glyphState: snapshot.glyphState,
+  };
+}
+
+function summarizeSetupStages(steps: SetupStep[], currentStep: SetupStep | null) {
+  const bootstrapCoreSteps = steps.filter((step) => step.stage === "bootstrap_core");
+  const selfExpansionSteps = steps.filter((step) => step.stage === "self_expansion");
+  return {
+    bootstrapCoreTotal: bootstrapCoreSteps.length,
+    bootstrapCoreCompleted: bootstrapCoreSteps.filter((step) => isSetupStepFinished(step.status)).length,
+    selfExpansionTotal: selfExpansionSteps.length,
+    selfExpansionCompleted: selfExpansionSteps.filter((step) => isSetupStepFinished(step.status)).length,
+    currentStage: currentStep?.stage,
   };
 }
 
@@ -346,8 +365,18 @@ function deriveSetupStepRecommendedAction(input: {
   primaryEngine: EngineConnection | null;
 }): SetupStep["recommendedAction"] | undefined {
   const { step, language, readiness, primaryEngine } = input;
+  const isLocalSetupStep =
+    step.kind === "install_local_runtime" ||
+    step.kind === "install_local_small_model" ||
+    step.kind === "install_local_strong_model";
 
   if (step.status === "failed") {
+    if (isLocalSetupStep) {
+      return {
+        kind: "repair_local_path",
+        ...buildLocalizedOnboardingAction(language, "repair_local_path"),
+      };
+    }
     return {
       kind: "resume_setup",
       ...buildLocalizedOnboardingAction(language, "resume_setup"),
@@ -683,6 +712,161 @@ function fallbackLaneFor(lane: LaneName): LaneName {
   return lane;
 }
 
+function isLocalEngineKind(kind: EngineConnection["kind"]): kind is "local_small" | "local_strong" {
+  return kind === "local_small" || kind === "local_strong";
+}
+
+function isLocalSetupStepKind(kind: SetupStep["kind"]): kind is "install_local_runtime" | "install_local_small_model" | "install_local_strong_model" {
+  return (
+    kind === "install_local_runtime" ||
+    kind === "install_local_small_model" ||
+    kind === "install_local_strong_model"
+  );
+}
+
+function localSetupStepLifecycleTag(step: SetupStep): "bringup" | "recovery" {
+  return step.retryCount > 0 ? "recovery" : "bringup";
+}
+
+function setupOperationalMemoryTags(status: string, step?: SetupStep | null): string[] {
+  const tags = ["setup", status];
+  if (!step) {
+    return tags;
+  }
+  tags.push(step.kind);
+  if (isLocalSetupStepKind(step.kind)) {
+    tags.push(localSetupStepLifecycleTag(step));
+  }
+  return tags;
+}
+
+function operationalGlyph(glyphId: string, weight: number, source: GlyphSignal["source"] = "workflow"): GlyphSignal {
+  return {
+    glyphId,
+    weight,
+    source,
+  };
+}
+
+function setupOperationalMemoryGlyphs(status: string, step?: SetupStep | null): GlyphSignal[] {
+  const glyphs: GlyphSignal[] = [
+    operationalGlyph("residue", 0.96),
+    operationalGlyph("return", 0.94),
+  ];
+  if (status === "awaiting_approval") {
+    glyphs.push(operationalGlyph("consent", 1, "policy"), operationalGlyph("movement", 0.7));
+  } else if (status === "paused") {
+    glyphs.push(operationalGlyph("movement", 0.66), operationalGlyph("approximation", 0.58));
+  } else if (status === "resumed") {
+    glyphs.push(operationalGlyph("movement", 0.82), operationalGlyph("breath", 0.54));
+  } else if (status === "completed") {
+    glyphs.push(operationalGlyph("movement", 0.88), operationalGlyph("recursive_return", 0.72));
+  } else if (status === "failed") {
+    glyphs.push(operationalGlyph("movement", 0.68), operationalGlyph("lawful_choice", 0.56, "policy"));
+  }
+  if (step && isLocalSetupStepKind(step.kind)) {
+    glyphs.push(operationalGlyph(localSetupStepLifecycleTag(step), 0.64));
+  }
+  return glyphs;
+}
+
+function localEngineLabel(kind: "local_small" | "local_strong"): string {
+  return kind === "local_strong" ? "Local strong model" : "Local fast model";
+}
+
+function localEngineLifecycleTag(
+  previous: EngineConnection | null,
+  engine: EngineConnection
+): "bringup" | "recovery" {
+  if (!isLocalEngineKind(engine.kind)) {
+    return "bringup";
+  }
+  const previousStatus = previous?.status || "missing";
+  if (previousStatus === "degraded" || previousStatus === "disconnected") {
+    return "recovery";
+  }
+  return "bringup";
+}
+
+function engineOperationalMemoryGlyphs(previous: EngineConnection | null, engine: EngineConnection): GlyphSignal[] {
+  const glyphs: GlyphSignal[] = [
+    operationalGlyph("residue", 0.94),
+    operationalGlyph("return", 0.92),
+  ];
+  if (engine.status === "connected") {
+    glyphs.push(operationalGlyph("movement", 0.88), operationalGlyph("recursive_return", 0.7));
+  } else if (engine.status === "installing") {
+    glyphs.push(operationalGlyph("movement", 0.72), operationalGlyph("breath", 0.5));
+  } else {
+    glyphs.push(operationalGlyph("movement", 0.62));
+  }
+  if (isLocalEngineKind(engine.kind)) {
+    glyphs.push(operationalGlyph(localEngineLifecycleTag(previous, engine), 0.64));
+  }
+  return glyphs;
+}
+
+function recoveryOperationalMemoryGlyphs(status: RecoveryState["status"]): GlyphSignal[] {
+  const glyphs: GlyphSignal[] = [
+    operationalGlyph("residue", 0.95),
+    operationalGlyph("return", 0.93),
+  ];
+  if (status === "recovery_required") {
+    glyphs.push(operationalGlyph("consent", 1, "policy"), operationalGlyph("movement", 0.64));
+  } else if (status === "rollback_available") {
+    glyphs.push(operationalGlyph("movement", 0.58), operationalGlyph("wisdom", 0.62, "policy"));
+  } else {
+    glyphs.push(operationalGlyph("movement", 0.52), operationalGlyph("recursive_return", 0.68));
+  }
+  return glyphs;
+}
+
+function hasConnectedLocalEngine(
+  engines: EngineConnection[],
+  kind: Extract<EngineConnection["kind"], "local_small" | "local_strong">
+): boolean {
+  return engines.some((engine) => engine.kind === kind && engine.status === "connected");
+}
+
+function selectInstalledLocalPreferredLane(input: {
+  requestedLane: LaneName;
+  engines: EngineConnection[];
+  localAllowed: boolean;
+  executionBias: "prefer_local" | "balanced" | "prefer_cloud";
+}): LaneName | null {
+  if (!input.localAllowed) return null;
+  if (input.executionBias === "prefer_cloud") return null;
+  const localSmallReady = hasConnectedLocalEngine(input.engines, "local_small");
+  const localStrongReady = hasConnectedLocalEngine(input.engines, "local_strong");
+  if (!localSmallReady && !localStrongReady) return null;
+  if (input.requestedLane === "codex") return null;
+  if (input.requestedLane === "inline_reflex") {
+    return input.executionBias === "prefer_local" ? "local_fast" : null;
+  }
+  if (input.requestedLane === "local_fast") {
+    return input.executionBias === "prefer_local" ? "local_fast" : null;
+  }
+  if (input.requestedLane === "local_strong") {
+    return localStrongReady ? "local_strong" : "local_fast";
+  }
+  if (input.requestedLane === "workflow_tool") return "workflow_tool";
+  if (input.requestedLane === "local_model") return "local_model";
+  return null;
+}
+
+function preferredInstalledLocalPolicyDecision(
+  policyDecision: PolicyDecision,
+  defaultRegion: string
+): PolicyDecision {
+  return {
+    providerClass: "local",
+    providerRegion: defaultRegion || policyDecision.providerRegion || "local",
+    enforcedBy: "installed_local_model_preferred",
+    requiresHumanReview: policyDecision.requiresHumanReview,
+    reasonCode: "installed_local_model_preferred",
+  };
+}
+
 function fallbackPolicyDecision(policyDecision: PolicyDecision): PolicyDecision {
   return {
     providerClass: "local",
@@ -695,9 +879,10 @@ function fallbackPolicyDecision(policyDecision: PolicyDecision): PolicyDecision 
 
 function workerBackendForExecution(
   primaryEngine: EngineConnection | null,
-  operatingMode: OperatingMode
+  operatingMode: OperatingMode,
+  providerClass: PolicyDecision["providerClass"]
 ): WorkerBackend {
-  if (operatingMode === "local_fallback") {
+  if (operatingMode === "local_fallback" || providerClass === "local") {
     return "local_model";
   }
   return primaryEngine?.installerFlavor === "claude" ? "claude_code" : "codex";
@@ -916,6 +1101,41 @@ function frontierShardNeedsFounderReview(shard: FrontierShard): boolean {
 
 function frontierReviewGateShard(shards: FrontierShard[]): FrontierShard | null {
   return shards.find((entry) => frontierShardNeedsFounderReview(entry)) || null;
+}
+
+function summarizeImportedSkillReviews(skillInstallations: SkillInstallation[]): {
+  pendingCount: number;
+  blockedCount: number;
+  reviewInstallationId?: string;
+} {
+  let pendingCount = 0;
+  let blockedCount = 0;
+  let blockedInstallationId: string | undefined;
+  let pendingInstallationId: string | undefined;
+
+  for (const installation of skillInstallations) {
+    const metadata = installation.externalMetadata;
+    if (!metadata || metadata.ecosystem !== "openclaw") continue;
+    if (metadata.adapterReviewStatus === "blocked") {
+      blockedCount += 1;
+      if (!blockedInstallationId) {
+        blockedInstallationId = installation.installationId;
+      }
+      continue;
+    }
+    if (metadata.runtimeStatus === "adapter_required" && metadata.adapterReviewStatus !== "compatible") {
+      pendingCount += 1;
+      if (!pendingInstallationId) {
+        pendingInstallationId = installation.installationId;
+      }
+    }
+  }
+
+  return {
+    pendingCount,
+    blockedCount,
+    reviewInstallationId: blockedInstallationId || pendingInstallationId,
+  };
 }
 
 function buildFrontierAnalytics(
@@ -1281,6 +1501,9 @@ export class ChipKernel {
     return {
       apps: this.registry.listApps(),
       skills: this.registry.listSkills(),
+      protectedCorePackages: this.registry.listProtectedCorePackages(),
+      capabilitySlots: this.registry.listCapabilitySlots(),
+      officialSkillPackages: this.registry.listOfficialSkillPackages(),
     };
   }
 
@@ -2513,6 +2736,7 @@ export class ChipKernel {
         companyId: input.companyId,
         workspaceId: input.workspaceId,
         kind: template.kind,
+        stage: template.stage,
         title: template.title,
         detail: template.detail,
         status: "pending",
@@ -2675,6 +2899,7 @@ export class ChipKernel {
       language: preferredLanguage,
       project: activeProject,
     });
+    const stageSummary = summarizeSetupStages(steps, currentStep);
 
     return {
       plan,
@@ -2682,6 +2907,15 @@ export class ChipKernel {
       steps,
       nextExecution,
       founderCanChat: true,
+      stageSummary,
+      glyphState: buildSetupGlyphState({
+        plan,
+        currentStep,
+        steps,
+        nextExecution,
+        founderCanChat: true,
+        stageSummary,
+      }),
     };
   }
 
@@ -2727,6 +2961,7 @@ export class ChipKernel {
   }): SetupProgressSnapshot {
     const snapshot = this.getSetupProgress(input);
     const failedSteps = snapshot.steps.filter((step) => step.status === "failed");
+    const resumedSteps: SetupStep[] = [];
     let changed = false;
 
     for (const step of failedSteps) {
@@ -2735,6 +2970,7 @@ export class ChipKernel {
           incrementRetry: true,
         })
       );
+      resumedSteps.push(this.instance.getSetupStep(step.setupStepId) || step);
       changed = true;
     }
 
@@ -2754,15 +2990,15 @@ export class ChipKernel {
         companyId: input.companyId,
         workspaceId: input.workspaceId,
         workflowId: `setup:${input.workspaceId}`,
-        relationshipId: failedSteps[0]?.setupStepId,
-        taskId: failedSteps[0]?.lastTaskId,
+        relationshipId: resumedSteps[0]?.setupStepId || failedSteps[0]?.setupStepId,
+        taskId: resumedSteps[0]?.lastTaskId || failedSteps[0]?.lastTaskId,
         title: "Background setup resumed",
         body:
           failedSteps.length > 0
             ? `ChipOS reset ${failedSteps.length} failed setup step${failedSteps.length === 1 ? "" : "s"} and resumed background setup for this workspace.`
             : "ChipOS resumed background setup for this workspace.",
-        tags: ["setup", "resumed"],
-        glyphs: [],
+        tags: setupOperationalMemoryTags("resumed", resumedSteps[0] || snapshot.currentStep),
+        glyphs: setupOperationalMemoryGlyphs("resumed", resumedSteps[0] || snapshot.currentStep),
         confidence: 0.92,
       });
       this.persistState();
@@ -2794,8 +3030,8 @@ export class ChipKernel {
       body: snapshot.currentStep
         ? `ChipOS paused background setup while "${snapshot.currentStep.title}" was the active step.`
         : "ChipOS paused background setup for this workspace.",
-      tags: ["setup", "paused"],
-      glyphs: [],
+      tags: setupOperationalMemoryTags("paused", snapshot.currentStep),
+      glyphs: setupOperationalMemoryGlyphs("paused", snapshot.currentStep),
       confidence: 0.92,
     });
     this.persistState();
@@ -2949,9 +3185,9 @@ export class ChipKernel {
     if (input.execution.kind === "run_environment_health_checks") {
       const statuses = [
         setupEnvironment.gitAvailable ? "Git ready" : "Git missing",
-        setupEnvironment.localRuntimeAvailable ? "local runtime ready" : "local runtime missing",
-        setupEnvironment.localSmallModelReady ? "small local model ready" : "small local model missing",
-        setupEnvironment.localStrongModelReady ? "strong local model ready" : "strong local model missing",
+        "local runtime " + setupEnvironment.localRuntimeStatus,
+        "local fast " + setupEnvironment.localSmallModelStatus,
+        "local strong " + setupEnvironment.localStrongModelStatus,
       ];
       const artifacts = {
         healthChecks: {
@@ -2959,6 +3195,9 @@ export class ChipKernel {
           localRuntimeAvailable: setupEnvironment.localRuntimeAvailable,
           localSmallModelReady: setupEnvironment.localSmallModelReady,
           localStrongModelReady: setupEnvironment.localStrongModelReady,
+          localRuntimeStatus: setupEnvironment.localRuntimeStatus,
+          localSmallModelStatus: setupEnvironment.localSmallModelStatus,
+          localStrongModelStatus: setupEnvironment.localStrongModelStatus,
           nodeVersion: process.version,
           platform: process.platform,
           arch: process.arch,
@@ -3052,8 +3291,8 @@ export class ChipKernel {
           relationshipId: latestStep.setupStepId,
           title: `Setup step completed: ${latestStep.title}`,
           body: result.summary,
-          tags: ["setup", "completed", latestStep.kind],
-          glyphs: [],
+          tags: setupOperationalMemoryTags("completed", latestStep),
+          glyphs: setupOperationalMemoryGlyphs("completed", latestStep),
           confidence: 0.88,
         });
         this.persistState();
@@ -3143,12 +3382,14 @@ export class ChipKernel {
           (task.status === "awaiting_approval"
             ? "This setup task is waiting for explicit founder approval."
             : `Setup step ${updatedStep.title} changed state.`),
-        tags: [
-          "setup",
+        tags: setupOperationalMemoryTags(
           task.status === "completed" ? "completed" : task.status === "awaiting_approval" ? "awaiting_approval" : "failed",
-          updatedStep.kind,
-        ],
-        glyphs: [],
+          updatedStep
+        ),
+        glyphs: setupOperationalMemoryGlyphs(
+          task.status === "completed" ? "completed" : task.status === "awaiting_approval" ? "awaiting_approval" : "failed",
+          updatedStep
+        ),
         confidence: 0.88,
       });
       this.persistState();
@@ -3174,8 +3415,8 @@ export class ChipKernel {
         relationshipId: latestStep.setupStepId,
         title: `Setup step failed: ${latestStep.title}`,
         body: error instanceof Error ? error.message : "Setup dispatch failed.",
-        tags: ["setup", "failed", latestStep.kind],
-        glyphs: [],
+        tags: setupOperationalMemoryTags("failed", latestStep),
+        glyphs: setupOperationalMemoryGlyphs("failed", latestStep),
         confidence: 0.86,
       });
       this.persistState();
@@ -3499,6 +3740,7 @@ export class ChipKernel {
     const setup = summarizeSetup(setupSnapshot);
     const setupArtifacts = summarizeSetupArtifacts(setupSnapshot);
     const skillInstallations = this.instance.listSkillInstallations(input.companyId);
+    const importedSkillReview = summarizeImportedSkillReviews(skillInstallations);
     const outstandingStarterSkills = filterOutstandingStarterSkills(
       setupArtifacts.starterSkills,
       skillInstallations
@@ -3512,6 +3754,8 @@ export class ChipKernel {
       skillInstallations
     );
     const primaryEngine = this.instance.getPrimaryEngineConnection(input.companyId);
+    const engines = this.instance.listEngineConnections(input.companyId);
+    const companyPolicy = this.getCompanyPolicy(input.companyId);
     const operatingMode = effectiveOperatingMode(primaryEngine);
     const recovery = this.instance.getRecoveryState(input.companyId);
     const projects = this.instance.listProjectRoots(input.companyId, input.workspaceId);
@@ -3608,6 +3852,8 @@ export class ChipKernel {
       preferredLanguage,
       owner,
       primaryEngine,
+      engines,
+      executionBias: companyPolicy.executionBias,
       operatingMode,
       recovery,
       projects,
@@ -3620,6 +3866,9 @@ export class ChipKernel {
         language: preferredLanguage,
         operatingMode,
         primaryEngine,
+        engines,
+        executionBias: companyPolicy.executionBias,
+        healthChecks: setupArtifacts.healthChecks,
         projectCount: projects.length,
         channelCount: channels.length,
         discoveredCount: discoveredProjects.length,
@@ -3629,11 +3878,14 @@ export class ChipKernel {
       nextActions: buildOnboardingNextActions({
         language: preferredLanguage,
         primaryEngine,
+        engines,
+        executionBias: companyPolicy.executionBias,
         projects,
         channels,
         discoveredProjects,
         recovery,
         setup,
+        healthChecks: setupArtifacts.healthChecks,
         starterSkillCount: outstandingStarterSkills.length,
         failedStarterSkillCount,
         failedStarterSkillPackageId: failedStarterSkills[0]?.packageId,
@@ -3648,6 +3900,9 @@ export class ChipKernel {
         reviewFrontierTaskId: reviewFrontierTarget?.taskId,
         reviewFrontierNote: reviewFrontierTarget?.reviewNote,
         runnableFrontierId: runnableFrontier?.frontier.frontierId,
+        pendingImportedSkillReviewCount: importedSkillReview.pendingCount,
+        blockedImportedSkillReviewCount: importedSkillReview.blockedCount,
+        reviewImportedSkillInstallationId: importedSkillReview.reviewInstallationId,
       }),
     };
   }
@@ -3716,6 +3971,7 @@ export class ChipKernel {
     });
     const setupArtifacts = summarizeSetupArtifacts(setupSnapshot);
     const skillInstallations = this.instance.listSkillInstallations(input.companyId);
+    const importedSkillReview = summarizeImportedSkillReviews(skillInstallations);
     const outstandingStarterSkills = filterOutstandingStarterSkills(
       setupArtifacts.starterSkills,
       skillInstallations
@@ -3736,12 +3992,16 @@ export class ChipKernel {
         language: onboarding.preferredLanguage,
         operatingMode: onboarding.operatingMode,
         primaryEngine: onboarding.primaryEngine,
+        engines: onboarding.engines,
+        executionBias: onboarding.executionBias,
         recovery: onboarding.recovery,
         channel,
         project,
         setup: onboarding.setup,
         healthChecks: setupArtifacts.healthChecks,
         failedStarterSkillCount,
+        pendingImportedSkillReviewCount: importedSkillReview.pendingCount,
+        blockedImportedSkillReviewCount: importedSkillReview.blockedCount,
       }),
       suggestedPrompts: buildChatSessionPrompts({
         language: onboarding.preferredLanguage,
@@ -3749,8 +4009,11 @@ export class ChipKernel {
         project,
         discoveredProjects: onboarding.discoveredProjects,
         operatingMode: onboarding.operatingMode,
+        engines: onboarding.engines,
+        executionBias: onboarding.executionBias,
         recovery: onboarding.recovery,
         setup: onboarding.setup,
+        healthChecks: setupArtifacts.healthChecks,
         starterSkillCount: outstandingStarterSkills.length,
         failedStarterSkillCount,
       }),
@@ -3799,6 +4062,7 @@ export class ChipKernel {
       preferredLanguage: onboarding.preferredLanguage,
       owner: onboarding.owner,
       primaryEngine: onboarding.primaryEngine,
+      engines: this.instance.listEngineConnections(onboarding.companyId),
       operatingMode: onboarding.operatingMode,
       recovery: onboarding.recovery,
       channel,
@@ -3912,10 +4176,14 @@ export class ChipKernel {
     project: ProjectRoot;
     primaryEngine: EngineConnection | null;
     operatingMode: OperatingMode;
+    providerClass: PolicyDecision["providerClass"];
   }): WorkerSession {
-    const backend = workerBackendForExecution(input.primaryEngine, input.operatingMode);
+    const backend = workerBackendForExecution(input.primaryEngine, input.operatingMode, input.providerClass);
     const active = this.instance.getActiveWorkerSession(input.companyId, input.channel.channelId);
-    const expectedEngineId = input.operatingMode === "primary_engine" ? input.primaryEngine?.engineId : undefined;
+    const expectedEngineId =
+      input.operatingMode === "primary_engine" && input.providerClass !== "local"
+        ? input.primaryEngine?.engineId
+        : undefined;
     const activeMatches = active
       ? active.projectId === input.project.projectId &&
         active.backend === backend &&
@@ -4129,6 +4397,138 @@ export class ChipKernel {
     return this.instance.getPrimaryEngineConnection(companyId);
   }
 
+  async importOpenClawSkill(input: {
+    companyId: string;
+    reference: string;
+    packageId?: string;
+    title?: string;
+    summary?: string;
+  }): Promise<SkillInstallation> {
+    const imported = await importOpenClawSkillPackage(
+      {
+        reference: input.reference,
+        packageId: input.packageId,
+        title: input.title,
+        summary: input.summary,
+      },
+      this.fetchImpl || fetch
+    );
+    const installation = this.installSkillPackage({
+      companyId: input.companyId,
+      packageId: imported.packageId,
+      source: "custom",
+      title: imported.title,
+      summary: `${imported.summary} Imported from OpenClaw. Execution still requires a dedicated ChipOS adapter review.`,
+      status: "pending_approval",
+      externalMetadata: imported.externalMetadata,
+    });
+    return installation;
+  }
+
+  private evaluateImportedSkillAdapter(installation: SkillInstallation): {
+    adapterReviewStatus: "compatible" | "blocked";
+    runtimeStatus: "compatible_metadata_only" | "adapter_required";
+    adapterReviewSummary: string;
+    mappedAppId?: string;
+    mappedSkillId?: string;
+    mappedLane?: LaneName;
+    adapterReviewNotes?: string[];
+  } {
+    const metadata = installation.externalMetadata;
+    if (!metadata || metadata.ecosystem !== "openclaw") {
+      throw new Error("Only imported OpenClaw skills can be reviewed through the adapter path.");
+    }
+
+    const permissionAppMap = new Map<string, string>([
+      ["browser:use", "browser"],
+      ["mail:use", "mail"],
+      ["contracts:use", "contracts"],
+      ["code:use", "code"],
+    ]);
+    const requiredPermissions = Array.isArray(metadata.requiredPermissions) ? metadata.requiredPermissions : [];
+    const unknownPermissions = requiredPermissions.filter((permission) => !permissionAppMap.has(permission));
+    const mappedAppIds = [...new Set(requiredPermissions.map((permission) => permissionAppMap.get(permission)).filter(Boolean))] as string[];
+    const adapterReviewNotes: string[] = [];
+
+    if (unknownPermissions.length) {
+      adapterReviewNotes.push(`Unknown permission requirements: ${unknownPermissions.join(", ")}.`);
+    }
+    if (mappedAppIds.length > 1) {
+      adapterReviewNotes.push(`Multiple ChipOS app domains were requested: ${mappedAppIds.join(", ")}.`);
+    }
+    if (!metadata.entrypoint && !metadata.documentationPath) {
+      adapterReviewNotes.push("No entrypoint or documentation path was provided in the imported metadata.");
+    }
+
+    if (adapterReviewNotes.length) {
+      return {
+        adapterReviewStatus: "blocked",
+        runtimeStatus: "adapter_required",
+        adapterReviewSummary: `ChipOS could not adapt this imported OpenClaw skill yet. ${adapterReviewNotes.join(" ")}`,
+        adapterReviewNotes,
+      };
+    }
+
+    const descriptor = [installation.title, installation.summary, installation.packageId].filter(Boolean).join(" ");
+    const mappedApp =
+      (mappedAppIds[0] && this.registry.getApp(mappedAppIds[0])) ||
+      this.registry.resolveApp(descriptor || installation.packageId);
+    const mappedSkill = this.registry.resolveSkill(mappedApp.appId, descriptor || installation.packageId);
+    const summary = `ChipOS mapped this imported OpenClaw skill into the ${mappedApp.name} app on the ${mappedApp.defaultLane} lane.`;
+    if (requiredPermissions.length) {
+      adapterReviewNotes.push(`Mapped permissions: ${requiredPermissions.join(", ")}.`);
+    }
+    return {
+      adapterReviewStatus: "compatible",
+      runtimeStatus: "compatible_metadata_only",
+      adapterReviewSummary: summary,
+      mappedAppId: mappedApp.appId,
+      mappedSkillId: mappedSkill.skillId,
+      mappedLane: mappedApp.defaultLane,
+      adapterReviewNotes,
+    };
+  }
+
+  reviewImportedSkillAdapter(input: {
+    companyId: string;
+    installationId: string;
+    promoteInstalled?: boolean;
+  }): SkillInstallation {
+    const existing = this.instance.getSkillInstallation(input.installationId);
+    if (!existing || existing.companyId !== input.companyId) {
+      throw new Error("Unknown company skill installation");
+    }
+    if (!existing.externalMetadata || existing.externalMetadata.ecosystem !== "openclaw") {
+      throw new Error("This skill is not an imported OpenClaw installation.");
+    }
+
+    const reviewedAt = nowIso();
+    const adapterReview = this.evaluateImportedSkillAdapter(existing);
+    const compatible = adapterReview.adapterReviewStatus === "compatible";
+    return this.updateSkillInstallation({
+      companyId: input.companyId,
+      installationId: existing.installationId,
+      status: compatible && input.promoteInstalled !== false ? "installed" : compatible ? "pending_approval" : "failed",
+      approvedAt:
+        compatible && input.promoteInstalled !== false
+          ? existing.approvedAt || reviewedAt
+          : existing.approvedAt,
+      installedAt: compatible && input.promoteInstalled !== false ? reviewedAt : undefined,
+      failureReason: compatible ? null : adapterReview.adapterReviewSummary,
+      externalMetadata: {
+        ...existing.externalMetadata,
+        runtimeStatus: adapterReview.runtimeStatus,
+        adapterReviewStatus: adapterReview.adapterReviewStatus,
+        adapterReviewSummary: adapterReview.adapterReviewSummary,
+        mappedAppId: adapterReview.mappedAppId,
+        mappedSkillId: adapterReview.mappedSkillId,
+        mappedLane: adapterReview.mappedLane,
+        adapterReviewNotes: adapterReview.adapterReviewNotes,
+        reviewedAt,
+      },
+    });
+  }
+
   installSkillPackage(input: {
     companyId: string;
     packageId: string;
@@ -4139,6 +4539,7 @@ export class ChipKernel {
     approvedAt?: string;
     installedAt?: string;
     failureReason?: string;
+    externalMetadata?: SkillInstallation["externalMetadata"];
   }): SkillInstallation {
     const officialPackage = input.source === "official" ? this.registry.getOfficialSkillPackage(input.packageId) : null;
     if (input.source === "official" && !officialPackage) {
@@ -4173,15 +4574,28 @@ export class ChipKernel {
     const retryableInstallation =
       existingInstallations.find((entry) => entry.status === "failed" || entry.status === "disabled") || null;
     const effectiveStatus = input.status || "pending_approval";
+    const capabilityTypes = officialPackage?.capabilityTypes || ["skill_package"];
+    const trustZone = officialPackage?.trustZone || (input.source === "official" ? "official_package" : "custom_package");
+    const runtime =
+      officialPackage?.runtime ||
+      (input.externalMetadata?.runtimeStatus ? "metadata_only" : "worker");
+    const slot = officialPackage?.slot;
+    const entrypoint = officialPackage?.entrypoint || input.externalMetadata?.entrypoint;
     const installation = this.instance.upsertSkillInstallation({
       installationId: retryableInstallation?.installationId,
       companyId: input.companyId,
       packageId: input.packageId,
       source: input.source,
       trustLevel: input.source === "official" ? "official" : "custom",
+      trustZone,
       title: officialPackage?.title || input.title || input.packageId,
       summary: officialPackage?.summary || input.summary || input.packageId,
+      capabilityTypes,
+      runtime,
+      slot,
+      entrypoint,
       status: effectiveStatus,
+      externalMetadata: input.externalMetadata,
       approvedAt:
         effectiveStatus === "pending_approval"
           ? input.approvedAt ?? retryableInstallation?.approvedAt
@@ -4208,7 +4622,12 @@ export class ChipKernel {
         installation.failureReason ||
         installation.summary ||
         `${installation.title} changed to ${effectiveStatus}.`,
-      tags: ["skill", installation.source, effectiveStatus],
+      tags: [
+        "skill",
+        installation.source,
+        effectiveStatus,
+        ...(installation.externalMetadata ? [installation.externalMetadata.ecosystem] : []),
+      ],
       glyphs: [],
       confidence: 0.84,
     });
@@ -4222,7 +4641,8 @@ export class ChipKernel {
     status: "pending_approval" | "installing" | "installed" | "failed" | "disabled";
     approvedAt?: string;
     installedAt?: string;
-    failureReason?: string;
+    failureReason?: string | null;
+    externalMetadata?: SkillInstallation["externalMetadata"];
   }): SkillInstallation {
     const existing = this.instance.getSkillInstallation(input.installationId);
     if (!existing || existing.companyId !== input.companyId) {
@@ -4237,7 +4657,8 @@ export class ChipKernel {
           ? input.installedAt || existing.installedAt || nowIso()
           : input.installedAt ?? existing.installedAt,
       lastFailureAt: input.status === "failed" ? nowIso() : existing.lastFailureAt,
-      failureReason: input.failureReason,
+      failureReason: input.failureReason === undefined ? existing.failureReason : input.failureReason || undefined,
+      externalMetadata: input.externalMetadata ?? existing.externalMetadata,
     });
     if (existing.status !== installation.status || existing.failureReason !== installation.failureReason) {
       this.recordOperationalMemory(input.companyId, {
@@ -4258,7 +4679,12 @@ export class ChipKernel {
           installation.failureReason ||
           installation.summary ||
           `${installation.title} changed to ${installation.status}.`,
-        tags: ["skill", installation.source, installation.status],
+        tags: [
+          "skill",
+          installation.source,
+          installation.status,
+          ...(installation.externalMetadata ? [installation.externalMetadata.ecosystem] : []),
+        ],
         glyphs: [],
         confidence: 0.84,
       });
@@ -4290,11 +4716,16 @@ export class ChipKernel {
       if (completedCount + failedCount >= boundedLimit) break;
 
       if (installation.source !== "official") {
+        const failureReason =
+          installation.externalMetadata?.ecosystem === "openclaw" &&
+          installation.externalMetadata.runtimeStatus === "adapter_required"
+            ? "Imported OpenClaw skills require a dedicated ChipOS adapter before installation can complete."
+            : "Custom skill installation requires a dedicated installer path.";
         const failed = this.updateSkillInstallation({
           companyId: installation.companyId,
           installationId: installation.installationId,
           status: "failed",
-          failureReason: "Custom skill installation requires a dedicated installer path.",
+          failureReason,
         });
         failedCount += 1;
         entries.push({
@@ -4542,7 +4973,7 @@ export class ChipKernel {
               ? "ChipOS has a rollback target available for the latest live revision."
               : "ChipOS returned recovery state to healthy after rollback or stabilization.",
         tags: ["recovery", state.status],
-        glyphs: [],
+        glyphs: recoveryOperationalMemoryGlyphs(state.status),
         confidence: 0.9,
       });
     }
@@ -4555,7 +4986,9 @@ export class ChipKernel {
   }
 
   getCompanyPolicy(company: TaskRequest["company"] | string) {
-    if (typeof company === "string") return this.policies.get(company);
+    if (typeof company === "string") {
+      return this.policies.get(company) || this.policies.getOrCreate({ companyId: company, name: company });
+    }
     return this.policies.getOrCreate(company);
   }
 
@@ -4647,6 +5080,7 @@ export class ChipKernel {
 
     return {
       task,
+      glyphState: buildTaskGlyphState(task),
       channel,
       project,
       workerSession,
@@ -4950,8 +5384,12 @@ export class ChipKernel {
     this.memory.seedCompany(effectiveRequest);
 
     const companyPolicy = this.policies.getOrCreate(effectiveRequest.company);
-    const app = this.registry.resolveApp(effectiveRequest.input.text, effectiveRequest.input.requestedAppId);
-    const skill = this.registry.resolveSkill(app.appId, effectiveRequest.input.text, effectiveRequest.input.requestedSkillId);
+    const defaultApp = this.registry.resolveApp(effectiveRequest.input.text, effectiveRequest.input.requestedAppId);
+    const defaultSkill = this.registry.resolveSkill(
+      defaultApp.appId,
+      effectiveRequest.input.text,
+      effectiveRequest.input.requestedSkillId
+    );
     const risk = classifyRisk(effectiveRequest.input.text);
     const dataClassification = classifyDataSensitivity(
       effectiveRequest.input.text,
@@ -4959,29 +5397,40 @@ export class ChipKernel {
     );
     const movement = resolveMovement(effectiveRequest.input.text);
     const constitutional = evaluateConstitution(effectiveRequest, risk);
-    const requestedLane = skill.lanePreference || app.defaultLane;
-    const capabilityExtension = isCapabilityExtensionRequest(effectiveRequest);
-    const installedCapability = capabilityExtension
-      ? this.registry.matchInstalledSkillPackage(
-          effectiveRequest.input.text,
-          this.instance.listSkillInstallations(effectiveRequest.company.companyId)
-        )
-      : null;
-    const skillPackageSuggestions = capabilityExtension
-      ? this.registry.suggestSkillPackages(effectiveRequest.input.text)
-      : { officialSkillPackages: [], customSkillPackages: [] };
-    const capabilityDecision = auditCapability({
+    const installedSkills = this.instance.listSkillInstallations(effectiveRequest.company.companyId);
+    const capabilityEngine = resolveCapabilityEngine({
       request: effectiveRequest,
       risk,
-      installedSkillId: capabilityExtension ? installedCapability?.packageId : skill.skillId,
-      officialSkillPackages: skillPackageSuggestions.officialSkillPackages,
-      customSkillPackages: skillPackageSuggestions.customSkillPackages,
+      registry: this.registry,
+      installedSkills,
+      defaultApp,
+      defaultSkill,
     });
+    const { capabilityExtension, installedCapability, skillPackageSuggestions, capabilityDecision, app, skill, requestedLane } =
+      capabilityEngine;
     const primaryEngine = this.instance.getPrimaryEngineConnection(effectiveRequest.company.companyId);
+    const engines = this.instance.listEngineConnections(effectiveRequest.company.companyId);
     const operatingMode = effectiveOperatingMode(primaryEngine);
-    const lane = operatingMode === "local_fallback" ? fallbackLaneFor(requestedLane) : requestedLane;
+    const localPreferredLane =
+      operatingMode === "primary_engine"
+        ? selectInstalledLocalPreferredLane({
+            requestedLane,
+            engines,
+            localAllowed: companyPolicy.allowedProviderClasses.includes("local"),
+            executionBias: companyPolicy.executionBias,
+          })
+        : null;
+    const lane =
+      operatingMode === "local_fallback"
+        ? fallbackLaneFor(requestedLane)
+        : localPreferredLane || requestedLane;
     const resolvedPolicyDecision = resolvePolicyDecision(companyPolicy, lane, dataClassification, risk);
-    const policyDecision = operatingMode === "local_fallback" ? fallbackPolicyDecision(resolvedPolicyDecision) : resolvedPolicyDecision;
+    const policyDecision =
+      operatingMode === "local_fallback"
+        ? fallbackPolicyDecision(resolvedPolicyDecision)
+        : localPreferredLane && resolvedPolicyDecision.providerClass !== "local"
+          ? preferredInstalledLocalPolicyDecision(resolvedPolicyDecision, companyPolicy.defaultDataRegion)
+          : resolvedPolicyDecision;
     const workerSession =
       resolvedChannel && resolvedProject
         ? this.ensureWorkerSession({
@@ -4991,9 +5440,10 @@ export class ChipKernel {
             project: resolvedProject,
             primaryEngine,
             operatingMode,
+            providerClass: policyDecision.providerClass,
           })
         : null;
-    const retrievalPlan = buildRetrievalPlan(effectiveRequest, lane, app.appId);
+    const retrievalPlan = buildRetrievalPlan(effectiveRequest, lane, app.appId, skill.skillId);
     if (effectiveRequest.channelId) retrievalPlan.anchors.channelId = effectiveRequest.channelId;
     if (effectiveRequest.projectId) retrievalPlan.anchors.projectId = effectiveRequest.projectId;
     if (primaryEngine?.engineId) retrievalPlan.anchors.engineId = primaryEngine.engineId;
@@ -5103,10 +5553,12 @@ export class ChipKernel {
       return refused;
     }
 
-    const candidateOverride = this.resolveManagedEngineCandidates(primaryEngine);
+    const candidateOverride =
+      policyDecision.providerClass === "cloud" ? this.resolveManagedEngineCandidates(primaryEngine) : undefined;
     const result = await this.runtime.execute(taskId, effectiveRequest, plan, {
       candidateOverride,
       workerSession,
+      retrieval,
     });
     const resolvedWorkerSession = this.syncWorkerSessionBackendSession(workerSession, result.backendSessionId);
     const completed: TaskRecord = {
@@ -5165,7 +5617,25 @@ export class ChipKernel {
       summary: result.summary,
       success: result.success,
     });
-    this.memory.maybePromotePlaybook(effectiveRequest.company.companyId, app.appId, skill.skillId);
+    const promotedPlaybook = this.memory.maybePromotePlaybook(
+      effectiveRequest.company.companyId,
+      app.appId,
+      skill.skillId
+    );
+    if (promotedPlaybook) {
+      this.recordOperationalMemory(effectiveRequest.company.companyId, {
+        domain: "experience",
+        companyId: effectiveRequest.company.companyId,
+        workspaceId: effectiveRequest.workspace.workspaceId,
+        taskId,
+        relationshipId: promotedPlaybook.playbookId,
+        title: `Promoted playbook for ${promotedPlaybook.appId}.${promotedPlaybook.skillId}`,
+        body: promotedPlaybook.pattern,
+        tags: ["playbook", "promoted", promotedPlaybook.appId, promotedPlaybook.skillId],
+        glyphs: [],
+        confidence: 0.9,
+      });
+    }
     this.pruneRetentionForCompany(effectiveRequest.company.companyId);
     this.persistState();
 
@@ -5239,16 +5709,44 @@ export class ChipKernel {
       return;
     }
     const accountSummary = engine.accountLabel ? ` for ${engine.accountLabel}` : "";
-    const title =
-      engine.status === "connected"
+    const lifecycleTag = localEngineLifecycleTag(previous, engine);
+    const localEngine = isLocalEngineKind(engine.kind) ? engine.kind : null;
+    const title = localEngine
+      ? engine.status === "connected"
+        ? lifecycleTag === "recovery"
+          ? `${localEngineLabel(localEngine)} recovered${accountSummary}`
+          : `${localEngineLabel(localEngine)} ready${accountSummary}`
+        : engine.status === "degraded"
+          ? `${localEngineLabel(localEngine)} degraded${accountSummary}`
+          : engine.status === "disconnected"
+            ? `${localEngineLabel(localEngine)} disconnected${accountSummary}`
+            : lifecycleTag === "recovery"
+              ? `${localEngineLabel(localEngine)} repair started${accountSummary}`
+              : `${localEngineLabel(localEngine)} setup started${accountSummary}`
+      : engine.status === "connected"
         ? `Primary engine connected${accountSummary}`
         : engine.status === "degraded"
           ? `Primary engine degraded${accountSummary}`
           : engine.status === "disconnected"
             ? `Primary engine disconnected${accountSummary}`
             : `Primary engine saved${accountSummary}`;
-    const body =
-      engine.status === "connected"
+    const body = localEngine
+      ? engine.status === "connected"
+        ? lifecycleTag === "recovery"
+          ? `ChipOS restored the ${localEngineLabel(localEngine).toLowerCase()} path${accountSummary}.`
+          : `ChipOS connected the ${localEngineLabel(localEngine).toLowerCase()} path${accountSummary} for local-first execution.`
+        : engine.status === "degraded"
+          ? engine.failureReason
+            ? `ChipOS marked the ${localEngineLabel(localEngine).toLowerCase()} path as degraded${accountSummary}: ${engine.failureReason}`
+            : `ChipOS marked the ${localEngineLabel(localEngine).toLowerCase()} path as degraded${accountSummary}.`
+          : engine.status === "disconnected"
+            ? engine.failureReason
+              ? `ChipOS lost the ${localEngineLabel(localEngine).toLowerCase()} connection${accountSummary}: ${engine.failureReason}`
+              : `ChipOS marked the ${localEngineLabel(localEngine).toLowerCase()} path as disconnected${accountSummary}.`
+            : lifecycleTag === "recovery"
+              ? `ChipOS is repairing the ${localEngineLabel(localEngine).toLowerCase()} path${accountSummary}.`
+              : `ChipOS is preparing the ${localEngineLabel(localEngine).toLowerCase()} path${accountSummary} for first local execution.`
+      : engine.status === "connected"
         ? `ChipOS verified the ${engine.installerFlavor} primary engine${accountSummary} using ${engine.authMode === "api_key" ? "API-key access" : "the installed subscription gateway"}.`
         : engine.status === "degraded"
           ? engine.failureReason
@@ -5265,8 +5763,10 @@ export class ChipKernel {
       relationshipId: engine.engineId,
       title,
       body,
-      tags: ["engine", engine.status, engine.authMode, engine.installerFlavor],
-      glyphs: [],
+      tags: localEngine
+        ? ["engine", engine.kind, engine.status, lifecycleTag]
+        : ["engine", "primary_engine", engine.status, engine.authMode, engine.installerFlavor],
+      glyphs: engineOperationalMemoryGlyphs(previous, engine),
       confidence: 0.88,
     });
   }

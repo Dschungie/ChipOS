@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { ensurePrivateDirectory, writePrivateFile } from "./file-permissions.js";
 
 interface RateLimitEntry {
   failures: number;
@@ -55,7 +56,7 @@ export class FileAuthRateLimitStore implements AuthRateLimitStore {
   constructor(rootDir = path.join(process.cwd(), "runtime-state")) {
     const effectiveRootDir = resolveDataDir(rootDir);
     this.filePath = path.join(effectiveRootDir, "chipos-auth-rate-limit.json");
-    fs.mkdirSync(effectiveRootDir, { recursive: true });
+    ensurePrivateDirectory(effectiveRootDir);
   }
 
   private readSnapshot(): Record<string, RateLimitEntry> {
@@ -88,7 +89,7 @@ export class FileAuthRateLimitStore implements AuthRateLimitStore {
 
   private writeSnapshot(snapshot: Record<string, RateLimitEntry>): void {
     const tempPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tempPath, JSON.stringify(snapshot, null, 2));
+    writePrivateFile(tempPath, JSON.stringify(snapshot, null, 2));
     fs.renameSync(tempPath, this.filePath);
   }
 

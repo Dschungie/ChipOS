@@ -24,6 +24,7 @@ import type {
   WorkerSession,
 } from "./contracts.js";
 import type { ExperienceRecord, MemoryNode, Playbook } from "./contracts.js";
+import { ensurePrivateDirectory, writePrivateFile } from "./file-permissions.js";
 
 export interface KernelStateSnapshot {
   version: 1;
@@ -115,7 +116,7 @@ export class KernelStateStore {
         "Encrypted ChipOS state is required. Set CHIPOS_STATE_SECRET before starting the kernel."
       );
     }
-    fs.mkdirSync(effectiveRootDir, { recursive: true });
+    ensurePrivateDirectory(effectiveRootDir);
   }
 
   private deriveKey(): Buffer {
@@ -190,6 +191,6 @@ export class KernelStateStore {
 
   save(snapshot: KernelStateSnapshot): void {
     const payload = this.secret ? this.encrypt(snapshot) : snapshot;
-    fs.writeFileSync(this.filePath, JSON.stringify(payload, null, 2));
+    writePrivateFile(this.filePath, JSON.stringify(payload, null, 2));
   }
 }

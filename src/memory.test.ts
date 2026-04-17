@@ -261,3 +261,74 @@ test("MemoryStore pages operational history by workspace, cursor, and search fil
     /Unknown memory cursor/
   );
 });
+
+test("MemoryStore recalls matching experiences ahead of generic history", () => {
+  const store = new MemoryStore();
+  store.addExperience({
+    companyId: "c3",
+    workspaceId: "w1",
+    actorId: "a1",
+    taskId: "task-old",
+    appId: "browser",
+    skillId: "browser_open_site",
+    lane: "workflow_tool",
+    intent: "Open a public website and inspect the pricing page",
+    summary: "Successfully inspected the browser pricing page",
+    success: true,
+  });
+  store.addExperience({
+    companyId: "c3",
+    workspaceId: "w2",
+    actorId: "a2",
+    taskId: "task-other",
+    appId: "mail",
+    skillId: "mail_send",
+    lane: "inline_reflex",
+    intent: "Send a customer follow-up email",
+    summary: "Sent the follow-up email",
+    success: true,
+  });
+
+  const results = store.retrieveExperiences("c3", {
+    workspaceId: "w1",
+    actorId: "a1",
+    appId: "browser",
+    skillId: "browser_open_site",
+    query: "Open the website pricing page again",
+    limit: 2,
+  });
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.taskId, "task-old");
+});
+
+test("MemoryStore recalls promoted playbooks for repeated successful work", () => {
+  const store = new MemoryStore();
+  for (let index = 0; index < 3; index += 1) {
+    store.addExperience({
+      companyId: "c4",
+      workspaceId: "w1",
+      actorId: "a1",
+      taskId: `task-${index}`,
+      appId: "browser",
+      skillId: "browser_open_site",
+      lane: "workflow_tool",
+      intent: "Open the vendor website",
+      summary: `Successful browser website run ${index + 1}`,
+      success: true,
+    });
+  }
+
+  const promoted = store.maybePromotePlaybook("c4", "browser", "browser_open_site");
+  assert.ok(promoted);
+
+  const playbooks = store.retrievePlaybooks("c4", {
+    appId: "browser",
+    skillId: "browser_open_site",
+    query: "Open the website again",
+    limit: 2,
+  });
+
+  assert.equal(playbooks.length, 1);
+  assert.equal(playbooks[0]?.playbookId, promoted?.playbookId);
+});

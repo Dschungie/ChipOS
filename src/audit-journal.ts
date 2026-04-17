@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AuditEvent } from "./contracts.js";
+import { appendPrivateFile, ensurePrivateDirectory, writePrivateFile } from "./file-permissions.js";
 
 function resolveDataDir(rootDir = path.join(process.cwd(), "runtime-state")): string {
   return process.env.CHIPOS_DATA_DIR?.trim() || rootDir;
@@ -12,7 +13,7 @@ export class AuditJournalStore {
   constructor(rootDir = path.join(process.cwd(), "runtime-state")) {
     const effectiveRootDir = resolveDataDir(rootDir);
     this.filePath = path.join(effectiveRootDir, "chipos-audit.jsonl");
-    fs.mkdirSync(effectiveRootDir, { recursive: true });
+    ensurePrivateDirectory(effectiveRootDir);
   }
 
   load(): AuditEvent[] {
@@ -30,11 +31,11 @@ export class AuditJournalStore {
   }
 
   append(event: AuditEvent): void {
-    fs.appendFileSync(this.filePath, `${JSON.stringify(event)}\n`);
+    appendPrivateFile(this.filePath, `${JSON.stringify(event)}\n`);
   }
 
   replace(events: AuditEvent[]): void {
     const payload = events.map((event) => JSON.stringify(event)).join("\n");
-    fs.writeFileSync(this.filePath, payload ? `${payload}\n` : "");
+    writePrivateFile(this.filePath, payload ? `${payload}\n` : "");
   }
 }

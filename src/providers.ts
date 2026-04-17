@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type {
   InstallerFlavor,
   LaneName,
@@ -211,9 +212,9 @@ function defaultSupportedLanes(
 ): LaneName[] {
   if (driver === "openai_responses") return ["inline_reflex", "local_fast", "local_strong", "codex"];
   if (driver === "anthropic_messages") return ["inline_reflex", "local_fast", "local_strong"];
-  if (driver === "ollama_chat") return ["local_fast", "local_model", "codex"];
+  if (driver === "ollama_chat") return ["local_fast", "local_strong", "workflow_tool", "local_model", "codex"];
   return providerClass === "local"
-    ? ["local_fast", "local_model", "codex"]
+    ? ["local_fast", "local_strong", "workflow_tool", "local_model", "codex"]
     : ["inline_reflex", "local_fast", "local_strong", "codex"];
 }
 
@@ -345,7 +346,7 @@ function scoreTelemetry(telemetry: ProviderTelemetry | undefined, request: Provi
 }
 
 function buildSystemPrompt(request: ProviderRequest): string {
-  return [
+  const promptLines = [
     "You are ChipOS, the governed company intelligence layer.",
     `Company: ${request.company.name}`,
     `Workspace: ${request.workspace.name}`,
@@ -354,7 +355,15 @@ function buildSystemPrompt(request: ProviderRequest): string {
     `Data classification: ${request.dataClassification}`,
     `Policy reason: ${request.policyDecision.reasonCode}`,
     "Respond with a concise operational answer suitable for an enterprise workflow.",
-  ].join("\n");
+  ];
+  if (request.recallNotes && request.recallNotes.length) {
+    promptLines.push("Relevant recalled memory:");
+    for (const note of request.recallNotes.slice(0, 6)) {
+      promptLines.push(`- ${note}`);
+    }
+    promptLines.push("Use recalled memory only when it is directly relevant to the current task.");
+  }
+  return promptLines.join("\n");
 }
 
 function extractText(payload: unknown): string {
@@ -705,7 +714,7 @@ export async function verifyPrimaryEngineCredential(
       : new OpenAIResponsesProvider(config, fetchImpl);
 
   const request: ProviderRequest = {
-    taskId: `engine_verify_${Math.random().toString(36).slice(2, 10)}`,
+    taskId: `engine_verify_${crypto.randomBytes(16).toString("hex")}`,
     prompt: "Respond with ENGINE_OK.",
     company: {
       companyId: input.companyId || "engine_verification",

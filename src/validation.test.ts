@@ -19,10 +19,12 @@ import {
   parseMemoryCreatePayload,
   parseOwnerLoginPayload,
   parseOwnerProfilePayload,
+  parseOpenClawSkillImportPayload,
   parsePolicyPatchPayload,
   parseProjectActivationPayload,
   parseProjectRootPayload,
   parseRecoveryStatePayload,
+  parseSkillAdapterReviewPayload,
   parseSetupDispatchPayload,
   parseSetupResumePayload,
   parseSetupStepUpdatePayload,
@@ -66,6 +68,11 @@ test("parsePolicyPatchPayload accepts partial updates without forcing jurisdicti
   const parsed = parsePolicyPatchPayload({ retentionDays: 90 });
   assert.equal(parsed.retentionDays, 90);
   assert.equal(parsed.primaryJurisdiction, undefined);
+});
+
+test("parsePolicyPatchPayload accepts execution bias updates", () => {
+  const parsed = parsePolicyPatchPayload({ executionBias: "prefer_cloud" });
+  assert.equal(parsed.executionBias, "prefer_cloud");
 });
 
 test("parseTaskRequestPayload requires actor.isOwner to be a boolean when present", () => {
@@ -355,6 +362,43 @@ test("parseSkillInstallationUpdatePayload accepts lifecycle updates", () => {
   });
   assert.equal(parsed.status, "failed");
   assert.equal(parsed.failureReason, "download_error");
+});
+
+test("parseOpenClawSkillImportPayload accepts local and https references", () => {
+  const local = parseOpenClawSkillImportPayload("c1", {
+    reference: "./skills/customer-intake",
+  });
+  assert.equal(local.reference, "./skills/customer-intake");
+
+  const remote = parseOpenClawSkillImportPayload("c1", {
+    reference: "https://example.com/SKILL.md",
+    packageId: "openclaw_customer_intake",
+  });
+  assert.equal(remote.packageId, "openclaw_customer_intake");
+});
+
+test("parseOpenClawSkillImportPayload rejects insecure http references", () => {
+  assert.throws(
+    () =>
+      parseOpenClawSkillImportPayload("c1", {
+        reference: "http://example.com/SKILL.md",
+      }),
+    ValidationError
+  );
+});
+
+test("parseSkillAdapterReviewPayload defaults promoteInstalled to true", () => {
+  const parsed = parseSkillAdapterReviewPayload("c1", "skill_1", {});
+  assert.equal(parsed.companyId, "c1");
+  assert.equal(parsed.installationId, "skill_1");
+  assert.equal(parsed.promoteInstalled, true);
+});
+
+test("parseSkillAdapterReviewPayload accepts explicit promotion control", () => {
+  const parsed = parseSkillAdapterReviewPayload("c1", "skill_1", {
+    promoteInstalled: false,
+  });
+  assert.equal(parsed.promoteInstalled, false);
 });
 
 test("parseRecoveryStatePayload accepts rollback availability", () => {

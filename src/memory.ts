@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { ExperienceRecord, MemoryDomain, MemoryNode, MemoryPage, Playbook, TaskRequest } from "./contracts.js";
 
 function nowIso(): string {
@@ -31,7 +32,7 @@ function matchesStatusFacet(node: MemoryNode, facet?: "attention" | "stable"): b
 }
 
 function makeId(prefix: string): string {
-  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${crypto.randomBytes(16).toString("hex")}`;
 }
 
 function isWithinRetention(dateIso: string, retentionDays: number, now = Date.now()): boolean {
@@ -39,6 +40,26 @@ function isWithinRetention(dateIso: string, retentionDays: number, now = Date.no
   if (Number.isNaN(timestamp)) return false;
   const retentionWindowMs = retentionDays * 24 * 60 * 60 * 1000;
   return now - timestamp <= retentionWindowMs;
+}
+
+function tokenize(value: string): string[] {
+  return String(value || "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/i)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length >= 3);
+}
+
+function overlapScore(queryTokens: Set<string>, haystack: string): number {
+  if (!queryTokens.size) return 0;
+  const haystackTokens = new Set(tokenize(haystack));
+  let overlap = 0;
+  for (const token of queryTokens) {
+    if (haystackTokens.has(token)) {
+      overlap += 1;
+    }
+  }
+  return overlap;
 }
 
 export class MemoryStore {
@@ -263,6 +284,58 @@ export class MemoryStore {
     return created;
   }
 
+  retrieveExperiences(
+    companyId: string,
+    options: {
+      limit?: number;
+      workspaceId?: string;
+      actorId?: string;
+      appId?: string;
+      skillId?: string;
+      query?: string;
+    } = {}
+  ): ExperienceRecord[] {
+    const limit = Math.min(Math.max(options.limit ?? 3, 1), 20);
+    const queryTokens = new Set(tokenize(options.query || ""));
+    return [...(this.experiences.get(companyId) || [])]
+      .map((entry) => ({
+        entry,
+        score: this.scoreExperience(entry, options, queryTokens),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((left, right) => {
+        if (right.score !== left.score) return right.score - left.score;
+        return right.entry.createdAt.localeCompare(left.entry.createdAt);
+      })
+      .slice(0, limit)
+      .map((entry) => entry.entry);
+  }
+
+  retrievePlaybooks(
+    companyId: string,
+    options: {
+      limit?: number;
+      appId?: string;
+      skillId?: string;
+      query?: string;
+    } = {}
+  ): Playbook[] {
+    const limit = Math.min(Math.max(options.limit ?? 2, 1), 10);
+    const queryTokens = new Set(tokenize(options.query || ""));
+    return [...(this.playbooks.get(companyId) || [])]
+      .map((entry) => ({
+        entry,
+        score: this.scorePlaybook(entry, options, queryTokens),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((left, right) => {
+        if (right.score !== left.score) return right.score - left.score;
+        return right.entry.createdAt.localeCompare(left.entry.createdAt);
+      })
+      .slice(0, limit)
+      .map((entry) => entry.entry);
+  }
+
   maybePromotePlaybook(companyId: string, appId: string, skillId: string): Playbook | null {
     const experiences = (this.experiences.get(companyId) || []).filter(
       (entry) => entry.appId === appId && entry.skillId === skillId && entry.success
@@ -272,7 +345,7 @@ export class MemoryStore {
     const existing = (this.playbooks.get(companyId) || []).find(
       (entry) => entry.appId === appId && entry.skillId === skillId
     );
-    if (existing) return existing;
+    if (existing) return null;
 
     const playbook: Playbook = {
       playbookId: makeId("playbook"),
@@ -369,6 +442,79 @@ export class MemoryStore {
       score += 0.5;
     }
 
+    return score;
+  }
+
+  private scoreExperience(
+    entry: ExperienceRecord,
+    options: {
+      workspaceId?: string;
+      actorId?: string;
+      appId?: string;
+      skillId?: string;
+      query?: string;
+    },
+    queryTokens: Set<string>
+  ): number {
+    let score = 0;
+
+    if (options.workspaceId && entry.workspaceId === options.workspaceId) {
+      score += 3;
+    } else if (options.workspaceId && entry.workspaceId !== options.workspaceId) {
+      score -= 2;
+    }
+
+    if (options.actorId && entry.actorId === options.actorId) {
+      score += 1.5;
+    }
+
+    if (options.appId && entry.appId === options.appId) {
+      score += 4;
+    } else if (options.appId) {
+      score -= 2;
+    }
+
+    if (options.skillId && entry.skillId === options.skillId) {
+      score += 5;
+    } else if (options.skillId) {
+      score -= 2;
+    }
+
+    score += entry.success ? 1 : 0.25;
+    score += Math.min(3, overlapScore(queryTokens, `${entry.intent} ${entry.summary}`));
+
+    const ageMs = Math.max(0, Date.now() - Date.parse(entry.createdAt));
+    const ageDays = ageMs / (24 * 60 * 60 * 1000);
+    if (ageDays <= 1) score += 1;
+    else if (ageDays <= 7) score += 0.5;
+
+    return score;
+  }
+
+  private scorePlaybook(
+    entry: Playbook,
+    options: {
+      appId?: string;
+      skillId?: string;
+      query?: string;
+    },
+    queryTokens: Set<string>
+  ): number {
+    let score = 0;
+
+    if (options.appId && entry.appId === options.appId) {
+      score += 4;
+    } else if (options.appId) {
+      score -= 2;
+    }
+
+    if (options.skillId && entry.skillId === options.skillId) {
+      score += 5;
+    } else if (options.skillId) {
+      score -= 2;
+    }
+
+    score += Math.min(3, overlapScore(queryTokens, `${entry.title} ${entry.pattern}`));
     return score;
   }
 }
