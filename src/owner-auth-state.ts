@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { OwnerHandoffToken, OwnerSecret, OwnerSession } from "./contracts.js";
+import { ensurePrivateDirectory, writePrivateFile } from "./file-permissions.js";
 
 export interface OwnerAuthStateSnapshot {
   ownerSecrets?: Record<string, OwnerSecret>;
@@ -40,7 +41,7 @@ export class OwnerAuthStateFileStore {
         "Encrypted ChipOS state is required. Set CHIPOS_STATE_SECRET before starting the kernel."
       );
     }
-    fs.mkdirSync(effectiveRootDir, { recursive: true });
+    ensurePrivateDirectory(effectiveRootDir);
   }
 
   private deriveKey(): Buffer {
@@ -105,6 +106,6 @@ export class OwnerAuthStateFileStore {
       ownerHandoffTokens: { ...(snapshot.ownerHandoffTokens || {}) },
     };
     const payload = this.secret ? this.encrypt(normalized) : normalized;
-    fs.writeFileSync(this.filePath, JSON.stringify(payload, null, 2));
+    writePrivateFile(this.filePath, JSON.stringify(payload, null, 2));
   }
 }

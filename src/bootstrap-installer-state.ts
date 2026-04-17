@@ -6,6 +6,7 @@ import type {
   BootstrapInstallStepStatus,
 } from "./bootstrap-installer.js";
 import type { BootstrapInstallFailureCategory } from "./bootstrap-installer-runner.js";
+import { ensurePrivateDirectory, writePrivateFile } from "./file-permissions.js";
 
 export interface BootstrapInstallerExecutionRecord {
   stepId: string;
@@ -53,7 +54,7 @@ export class BootstrapInstallerCheckpointFileStore {
       filePath && filePath.trim()
         ? path.resolve(filePath)
         : path.join(runtimeRoot, "chipos-bootstrap-installer.json");
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    ensurePrivateDirectory(path.dirname(this.filePath));
   }
 
   path(): string {
@@ -80,6 +81,6 @@ export class BootstrapInstallerCheckpointFileStore {
   }
 
   save(checkpoint: BootstrapInstallerCheckpoint): void {
-    fs.writeFileSync(this.filePath, JSON.stringify(checkpoint, null, 2));
+    writePrivateFile(this.filePath, JSON.stringify(checkpoint, null, 2));
   }
 }
