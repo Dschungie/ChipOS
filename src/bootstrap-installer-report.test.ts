@@ -66,6 +66,9 @@ test("createBootstrapInstallerCheckpointReport surfaces founder-readable continu
   assert.equal(report.resumeRecommended, true);
   assert.equal(report.completedStepCount, 2);
   assert.match(report.founderHeadline, /deterministic bootstrap/i);
+  assert.equal(report.founderAccessMode, "browser_preview_then_live_sign_in");
+  assert.equal(report.founderPreviewUrl, "http://203.0.113.10:4321");
+  assert.match(report.founderAccessSummary, /will publish founder access/i);
   assert.equal(report.lastCompletedStep?.title, firstTwo[1]?.title);
   assert.equal(report.currentStep?.title, snapshot.steps[2]?.title);
   assert.match(report.guidanceSummary, /continue/i);
@@ -159,8 +162,56 @@ test("createBootstrapInstallerPlanReportEnvelope exposes a GUI-ready plan payloa
   assert.equal(payload.report.currentStep?.title, snapshot.steps[0]?.title);
   assert.equal(payload.report.remainingSteps[0]?.title, snapshot.steps[0]?.title);
   assert.equal(payload.report.browserHandoffUrl, "http://203.0.113.10:4321");
+  assert.equal(payload.report.founderAccessMode, "browser_preview_then_live_sign_in");
+  assert.equal(payload.report.founderPreviewUrl, "http://203.0.113.10:4321");
+  assert.match(payload.report.founderAccessSummary, /will publish founder access/i);
   assert.equal(payload.report.companyId, "company_203_0_113_10");
   assert.equal(payload.report.workspaceId, "workspace_founder");
   assert.equal(payload.report.ownerEmail, "founder@example.com");
   assert.equal(payload.report.recoveryTone, "progressing");
+});
+
+test("createBootstrapInstallerCheckpointReport surfaces founder preview details at handoff", () => {
+  let snapshot = createBootstrapInstallSnapshot(validInstallerInput(), {
+    createdAt: "2026-04-02T00:00:00.000Z",
+  });
+  for (const step of snapshot.steps) {
+    snapshot = applyBootstrapInstallStepUpdate(snapshot, {
+      stepId: step.stepId,
+      status: "completed",
+      at: "2026-04-02T00:00:03.000Z",
+    });
+  }
+
+  const checkpoint: BootstrapInstallerCheckpoint = {
+    version: 1,
+    transportName: "dry_run",
+    snapshot,
+    history: snapshot.steps.map((step) => ({
+      stepId: step.stepId,
+      kind: step.kind,
+      status: "completed" as const,
+      summary: `${step.title} completed.`,
+      commandPreview: [],
+      at: "2026-04-02T00:00:03.000Z",
+    })),
+    resumeGuidance: {
+      mode: "handoff_ready",
+      resumeRecommended: false,
+      summary:
+        "Deterministic bootstrap reached the 75% founder handoff and ChipOS is ready for live founder sign-in plus governed in-app expansion.",
+      founderAction:
+        "Open the founder preview in the browser, sign in as the owner, and let ChipOS continue its remaining governed expansion inside the live app.",
+    },
+    updatedAt: "2026-04-02T00:00:03.000Z",
+  };
+
+  const report = createBootstrapInstallerCheckpointReport(checkpoint);
+
+  assert.equal(report.resumeMode, "handoff_ready");
+  assert.equal(report.recoveryTone, "ready");
+  assert.equal(report.founderPreviewUrl, "http://203.0.113.10:4321");
+  assert.match(report.founderAccessSummary, /Founder preview is live/i);
+  assert.match(report.recoveryChecklist[0] || "", /founder preview URL/i);
+  assert.match(report.recoveryChecklist[1] || "", /complete the live founder handoff/i);
 });

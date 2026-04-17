@@ -39,6 +39,81 @@ test("validateBootstrapInstallerInput requires an API key for api_key mode", () 
   );
 });
 
+test("validateBootstrapInstallerInput rejects unsafe server host values", () => {
+  const issues = validateBootstrapInstallerInput(
+    validInstallerInput({
+      serverHost: "203.0.113.10; rm -rf /",
+    })
+  );
+
+  assert.equal(
+    issues.some((issue) => issue.code === "server_host_invalid"),
+    true
+  );
+});
+
+test("validateBootstrapInstallerInput rejects port overrides or unbracketed IPv6 hosts", () => {
+  const portIssues = validateBootstrapInstallerInput(
+    validInstallerInput({
+      serverHost: "203.0.113.10:2222",
+    })
+  );
+  const ipv6Issues = validateBootstrapInstallerInput(
+    validInstallerInput({
+      serverHost: "2001:db8::1",
+    })
+  );
+
+  assert.equal(
+    portIssues.some((issue) => issue.code === "server_host_invalid"),
+    true
+  );
+  assert.equal(
+    ipv6Issues.some((issue) => issue.code === "server_host_invalid"),
+    true
+  );
+});
+
+test("validateBootstrapInstallerInput rejects unsupported language, flavor, or auth mode", () => {
+  const languageIssues = validateBootstrapInstallerInput(
+    validInstallerInput({
+      preferredLanguage: "es" as BootstrapInstallerInput["preferredLanguage"],
+    })
+  );
+  const flavorIssues = validateBootstrapInstallerInput(
+    validInstallerInput({
+      installerFlavor: "gpt" as BootstrapInstallerInput["installerFlavor"],
+    })
+  );
+  const authModeIssues = validateBootstrapInstallerInput(
+    validInstallerInput({
+      engineAuthMode: "oauth" as BootstrapInstallerInput["engineAuthMode"],
+    })
+  );
+
+  assert.equal(
+    languageIssues.some((issue) => issue.code === "preferred_language_invalid"),
+    true
+  );
+  assert.equal(
+    flavorIssues.some((issue) => issue.code === "installer_flavor_invalid"),
+    true
+  );
+  assert.equal(
+    authModeIssues.some((issue) => issue.code === "engine_auth_mode_invalid"),
+    true
+  );
+});
+
+test("validateBootstrapInstallerInput rejects non-object input", () => {
+  const issues = validateBootstrapInstallerInput(null as unknown as BootstrapInstallerInput);
+
+  assert.equal(
+    issues.some((issue) => issue.code === "installer_input_invalid"),
+    true
+  );
+});
+
 test("createBootstrapInstallSnapshot builds the deterministic bootstrap plan with a 75% handoff", () => {
   const snapshot = createBootstrapInstallSnapshot(validInstallerInput(), {
     createdAt: "2026-04-02T00:00:00.000Z",
@@ -75,6 +150,8 @@ test("applyBootstrapInstallStepUpdate exposes browser readiness before full boot
   assert.equal(snapshot.primaryEngineVerified, false);
   assert.equal(snapshot.readyForHandoff, false);
   assert.equal(snapshot.currentPercent, 60);
+  const summary = summarizeBootstrapInstallSnapshot(snapshot);
+  assert.match(summary.founderMessage, /founder preview is reachable/i);
 });
 
 test("applyBootstrapInstallStepUpdate completes deterministic bootstrap after basic task verification", () => {
@@ -100,7 +177,8 @@ test("applyBootstrapInstallStepUpdate completes deterministic bootstrap after ba
   assert.equal(snapshot.readyForHandoff, true);
   assert.equal(snapshot.currentPercent, 75);
   assert.match(summary.progressLine, /75% of bootstrap complete/i);
-  assert.match(summary.founderMessage, /bootstrap is complete/i);
+  assert.match(summary.founderMessage, /founder handoff/i);
+  assert.match(summary.backgroundExpansionLine, /after founder sign-in/i);
 });
 
 test("applyBootstrapInstallStepUpdate enforces deterministic ordering", () => {

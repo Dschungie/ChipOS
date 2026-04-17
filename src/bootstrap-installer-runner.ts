@@ -239,9 +239,9 @@ function deriveResumeGuidance(
       mode: "handoff_ready",
       resumeRecommended: false,
       summary:
-        "Deterministic bootstrap reached the 75% handoff and ChipOS is ready for background expansion.",
+        "Deterministic bootstrap reached the 75% founder handoff and ChipOS is ready for live founder sign-in plus governed in-app expansion.",
       founderAction:
-        "Open ChipOS in the browser, sign in as the owner, and let background expansion continue inside the app.",
+        "Open the founder preview in the browser, sign in as the owner, and let ChipOS continue its remaining governed expansion inside the live app.",
     };
   }
 
@@ -266,7 +266,7 @@ function deriveResumeGuidance(
       resumeRecommended: true,
       summary: `Bootstrap can continue from "${nextStep.title}".`,
       founderAction:
-        "Resume deterministic bootstrap from this checkpoint to keep moving toward the 75% handoff.",
+        "Resume deterministic bootstrap from this checkpoint to keep moving toward the 75% founder handoff.",
     };
   }
 
@@ -275,7 +275,7 @@ function deriveResumeGuidance(
     resumeRecommended: true,
     summary: "Bootstrap checkpoint is ready to continue.",
     founderAction:
-      "Resume deterministic bootstrap from this checkpoint to continue toward browser handoff.",
+      "Resume deterministic bootstrap from this checkpoint to continue toward founder handoff.",
   };
 }
 

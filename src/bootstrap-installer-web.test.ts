@@ -8,7 +8,7 @@ import {
 
 test("renderBootstrapInstallerHtml exposes the installer shell controls", () => {
   const html = renderBootstrapInstallerHtml();
-  assert.match(html, /ChipOS Installer/i);
+  assert.match(html, /ChipOS Server Bootstrap/i);
   assert.match(html, /id="installer-form"/i);
   assert.match(html, /id="preview-plan-button"/i);
   assert.match(html, /id="run-bootstrap-button"/i);
@@ -24,6 +24,8 @@ test("renderBootstrapInstallerHtml exposes the installer shell controls", () => 
   assert.match(html, /id="recovery-summary"/i);
   assert.match(html, /id="recovery-signin-hint"/i);
   assert.match(html, /id="recovery-live-summary"/i);
+  assert.match(html, /id="recovery-founder-access"/i);
+  assert.match(html, /id="recovery-founder-access-summary"/i);
   assert.match(html, /id="recovery-checklist"/i);
   assert.match(html, /id="recovery-check-handoff-button"/i);
   assert.match(html, /id="recovery-open-app-button"/i);
@@ -31,6 +33,7 @@ test("renderBootstrapInstallerHtml exposes the installer shell controls", () => 
   assert.match(html, /Installer activity log/i);
   assert.match(html, /Recovery path/i);
   assert.match(html, /127\.0\.0\.1 only/i);
+  assert.match(html, /Server path only/i);
 });
 
 test("renderBootstrapInstallerScript talks to the local installer HTTP surface", () => {
@@ -41,6 +44,7 @@ test("renderBootstrapInstallerScript talks to the local installer HTTP surface",
   assert.match(script, /checkpointRefreshTimer: 0,/);
   assert.match(script, /checkpointRefreshLoading: false,/);
   assert.match(script, /liveCheckpointRefreshActive: false,/);
+  assert.match(script, /handoffSession: null,/);
   assert.match(script, /handoffSessionLoading: false,/);
   assert.match(script, /handoffConfirmation: null,/);
   assert.match(script, /handoffConfirmationLoading: false,/);
@@ -48,6 +52,15 @@ test("renderBootstrapInstallerScript talks to the local installer HTTP surface",
   assert.match(script, /handoffConfirmationRefreshTimer: 0,/);
   assert.match(script, /lastActivityLogLength: 0,/);
   assert.match(script, /selectedStepId: '',/);
+  assert.match(script, /formIssues: \[\]/);
+  assert.match(script, /function installerFieldId\(field\)/);
+  assert.match(script, /function applyFormIssues\(issues\)/);
+  assert.match(script, /function validateInstallerForm\(options\)/);
+  assert.match(script, /Installer input needs attention before continuing/);
+  assert.match(script, /engine_account_label_missing/);
+  assert.match(script, /engine_api_key_required/);
+  assert.match(script, /classList\.toggle\('is-invalid'/);
+  assert.match(script, /classList\.toggle\('is-warning'/);
   assert.match(script, /async function requestJson\(path, options\)/);
   assert.match(script, /fetch\(path/);
   assert.match(script, /error\.status = response\.status;/);
@@ -57,17 +70,21 @@ test("renderBootstrapInstallerScript talks to the local installer HTTP surface",
   assert.match(script, /\/installer\/resume/);
   assert.match(script, /\/installer\/checkpoint/);
   assert.match(script, /function clearCheckpointRefresh\(\)/);
+  assert.match(script, /function fetchCheckpointPayload\(\)/);
   assert.match(script, /function checkpointReloadPath\(\)/);
   assert.match(script, /function startCheckpointRefresh\(\)/);
   assert.match(script, /function stopCheckpointRefresh\(\)/);
   assert.match(script, /function clearHandoffConfirmationRefresh\(\)/);
   assert.match(script, /function clearHandoffConfirmation\(\)/);
+  assert.match(script, /function clearHandoffSession\(\)/);
   assert.match(script, /async function refreshCheckpointDuringRun\(\)/);
   assert.match(script, /function renderTimeline\(\)/);
   assert.match(script, /data-step-id=/);
   assert.match(script, /function recoveryToneLabel\(report\)/);
   assert.match(script, /function recoveryResumeLabel\(report\)/);
   assert.match(script, /function handoffSessionConfirmed\(\)/);
+  assert.match(script, /function founderAccessKit\(\)/);
+  assert.match(script, /function dateTimeLabel\(iso\)/);
   assert.match(script, /function installerLiveHeadline\(report\)/);
   assert.match(script, /function installerLiveMessage\(report\)/);
   assert.match(script, /function installerLiveAction\(report\)/);
@@ -108,10 +125,15 @@ test("renderBootstrapInstallerScript talks to the local installer HTTP surface",
   assert.match(script, /function applyEnvelope\(payload\)/);
   assert.match(script, /syncSelectedStep\(\);/);
   assert.match(script, /renderRecovery\(\);/);
+  assert.match(script, /renderMiniList\('recovery-founder-access'/);
+  assert.match(script, /Founder access URL/);
+  assert.match(script, /Founder handoff is prepared\./);
+  assert.match(script, /Founder handoff is active\./);
   assert.match(script, /requestJson\('\/installer\/handoff\/check'/);
   assert.match(script, /requestJson\('\/installer\/handoff\/session'/);
   assert.match(script, /requestJson\(handoffConfirmationStatusPath\(\)\)/);
   assert.match(script, /installerOrigin: window\.location\.origin/);
+  assert.match(script, /state\.handoffSession = payload;/);
   assert.match(script, /payload\.confirmationToken \|\| ''/);
   assert.match(script, /Background expansion is /);
   assert.match(script, /About /);
@@ -124,6 +146,7 @@ test("renderBootstrapInstallerScript talks to the local installer HTTP surface",
   assert.match(script, /\$\('recovery-check-handoff-button'\)\.addEventListener\('click'/);
   assert.match(script, /window\.open\(targetUrl, '_blank', 'noopener'\)/);
   assert.match(script, /Preparing sign-in\.\.\./);
+  assert.match(script, /Checking for checkpoint before resume/);
   assert.match(script, /First live founder session confirmed\./);
   assert.match(script, /ChipOS is live for the founder\./);
   assert.match(script, /Return to live ChipOS/);
@@ -140,6 +163,9 @@ test("renderBootstrapInstallerStyles includes the brighter rose installer direct
   const css = renderBootstrapInstallerStyles();
   assert.match(css, /--accent: #ef5b98/i);
   assert.match(css, /linear-gradient\(135deg, #f5649e, #ff7a88\)/i);
+  assert.match(css, /\.status-banner\.is-warning/i);
+  assert.match(css, /input\.is-invalid/i);
+  assert.match(css, /input\.is-warning/i);
   assert.match(css, /\.installer-shell/i);
   assert.match(css, /\.timeline-step\.is-running/i);
   assert.match(css, /\.timeline-step\.is-selected/i);
