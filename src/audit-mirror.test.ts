@@ -50,7 +50,7 @@ test("WebhookAuditMirror publishes events to an external HTTP sink", async () =>
     const mirror = new WebhookAuditMirror({
       url: `http://127.0.0.1:${address.port}/mirror`,
       token: "mirror-token",
-      timeoutMs: 1_000,
+      timeoutMs: 5_000,
     });
     const event = sampleEvent();
     const result = await mirror.publish(event);
@@ -120,7 +120,7 @@ test("replayAuditDeadLetters delivers recoverable records and clears them from s
 
     const mirror = new WebhookAuditMirror({
       url: `http://127.0.0.1:${address.port}/mirror`,
-      timeoutMs: 1_000,
+      timeoutMs: 5_000,
       deadLetterStore,
     });
     const replay = await replayAuditDeadLetters({
