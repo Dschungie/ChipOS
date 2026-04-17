@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import path from "node:path";
 import { classifyRisk, evaluateConstitution, resolveMovement } from "./constitution.js";
 import type {
@@ -102,7 +103,7 @@ import { importOpenClawSkill as importOpenClawSkillPackage } from "./openclaw-sk
 import { resolveCapabilityEngine } from "./decision-engine.js";
 
 function makeTaskId(): string {
-  return `task_${Math.random().toString(36).slice(2, 10)}`;
+  return `task_${crypto.randomBytes(16).toString("hex")}`;
 }
 
 function nowIso(): string {

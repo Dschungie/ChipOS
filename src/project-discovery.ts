@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { ProjectDiscoveryCandidate } from "./contracts.js";
@@ -20,7 +21,7 @@ const SKIP_DIRS = new Set([
 ]);
 
 function makeId(prefix: string): string {
-  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${crypto.randomBytes(16).toString("hex")}`;
 }
 
 function cleanRoots(value: string[] | undefined): string[] {

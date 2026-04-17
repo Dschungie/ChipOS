@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type {
   InstallerFlavor,
   LaneName,
@@ -713,7 +714,7 @@ export async function verifyPrimaryEngineCredential(
       : new OpenAIResponsesProvider(config, fetchImpl);
 
   const request: ProviderRequest = {
-    taskId: `engine_verify_${Math.random().toString(36).slice(2, 10)}`,
+    taskId: `engine_verify_${crypto.randomBytes(16).toString("hex")}`,
     prompt: "Respond with ENGINE_OK.",
     company: {
       companyId: input.companyId || "engine_verification",

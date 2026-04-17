@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { ExperienceRecord, MemoryDomain, MemoryNode, MemoryPage, Playbook, TaskRequest } from "./contracts.js";
 
 function nowIso(): string {
@@ -31,7 +32,7 @@ function matchesStatusFacet(node: MemoryNode, facet?: "attention" | "stable"): b
 }
 
 function makeId(prefix: string): string {
-  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${crypto.randomBytes(16).toString("hex")}`;
 }
 
 function isWithinRetention(dateIso: string, retentionDays: number, now = Date.now()): boolean {

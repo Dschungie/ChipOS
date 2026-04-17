@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AuditEvent } from "./contracts.js";
@@ -11,7 +12,7 @@ function nowIso(): string {
 }
 
 function makeId(prefix: string): string {
-  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${crypto.randomBytes(16).toString("hex")}`;
 }
 
 export interface AuditMirror {
