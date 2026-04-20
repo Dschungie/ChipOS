@@ -40,7 +40,7 @@ function stepByKind(kind: string) {
   return step;
 }
 
-test("configure_service writes a real env file and systemd unit preview", () => {
+test("configure_service keeps secret env values out of command previews", () => {
   const installer = validInstallerInput();
   const plans = buildBootstrapInstallerCommandPlans(
     stepByKind("configure_service"),
@@ -51,9 +51,13 @@ test("configure_service writes a real env file and systemd unit preview", () => 
   assert.equal(plans[1]?.kind, "ssh");
   assert.match(plans[1]?.preview || "", new RegExp(bootstrapInstallerEnvFilePath().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.match(plans[1]?.preview || "", new RegExp(`PORT=${bootstrapInstallerServicePort()}`));
-  assert.match(plans[1]?.preview || "", new RegExp(`CHIPOS_BOOTSTRAP_API_KEY=${deriveBootstrapInstallerApiKey(installer)}`));
+  assert.match(plans[1]?.preview || "", /CHIPOS_BOOTSTRAP_API_KEY=\[redacted\]/);
   assert.match(plans[1]?.preview || "", new RegExp(`CHIPOS_BOOTSTRAP_COMPANY_ID=${deriveBootstrapInstallerCompanyId(installer)}`));
-  assert.match(plans[1]?.preview || "", new RegExp(`CHIPOS_STATE_SECRET=${deriveBootstrapInstallerStateSecret(installer)}`));
+  assert.match(plans[1]?.preview || "", /CHIPOS_STATE_SECRET=\[redacted\]/);
+  assert.doesNotMatch(plans[1]?.preview || "", new RegExp(deriveBootstrapInstallerApiKey(installer)));
+  assert.doesNotMatch(plans[1]?.preview || "", new RegExp(deriveBootstrapInstallerStateSecret(installer)));
+  assert.match(plans[1]?.execute || "", new RegExp(`CHIPOS_BOOTSTRAP_API_KEY=${deriveBootstrapInstallerApiKey(installer)}`));
+  assert.match(plans[1]?.execute || "", new RegExp(`CHIPOS_STATE_SECRET=${deriveBootstrapInstallerStateSecret(installer)}`));
   assert.match(plans[2]?.preview || "", new RegExp(bootstrapInstallerServiceUnitPath().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.match(plans[2]?.preview || "", /ExecStart=\/usr\/bin\/env node \/opt\/chipos\/dist\/server\.js/);
 });

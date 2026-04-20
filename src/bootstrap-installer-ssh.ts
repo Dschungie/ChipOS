@@ -444,17 +444,18 @@ function renderExecutableCommand(
   installer: BootstrapInstallerInput,
   strictHostKeyChecking: "accept-new" | "yes" | "no"
 ): string {
+  const command = plan.execute || plan.preview;
   if (plan.kind === "local_shell" || plan.kind === "hook") {
-    return plan.preview;
+    return command;
   }
 
   const sshPrefix = `sshpass -p ${shellEscape(installer.rootPassword)} ssh -o BatchMode=no -o StrictHostKeyChecking=${strictHostKeyChecking}`;
   if (plan.kind === "ssh") {
-    return plan.preview.replace(/^ssh\s+/, `${sshPrefix} `);
+    return command.replace(/^ssh\s+/, `${sshPrefix} `);
   }
 
   const rsyncShell = `${sshPrefix}`;
-  return plan.preview.replace(
+  return command.replace(
     /^rsync\s+/,
     `rsync -e ${shellEscape(rsyncShell)} `
   );

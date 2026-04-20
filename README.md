@@ -125,6 +125,7 @@ If you are evaluating or deploying ChipOS as a founder, operator, or human revie
 2. [SUPPORTED_ENVIRONMENTS.md](./SUPPORTED_ENVIRONMENTS.md)
 3. [DEPLOYMENT_CHANNELS.md](./DEPLOYMENT_CHANNELS.md)
 4. [DEPLOYMENT_CONTRACT.md](./DEPLOYMENT_CONTRACT.md)
+5. [docs/SERVER_FIRST_VALIDATION_CHECKLIST.md](./docs/SERVER_FIRST_VALIDATION_CHECKLIST.md)
 
 If you are a coding agent deploying ChipOS, start here:
 

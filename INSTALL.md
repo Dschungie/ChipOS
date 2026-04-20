@@ -53,6 +53,9 @@ For production use, prefer a tagged release or an explicitly reviewed commit whe
 
 If you already know the exact release tag or reviewed commit you want to install, use [PROMPTS/install-from-reference.md](./PROMPTS/install-from-reference.md).
 
+For a no-deploy server-first production validation checklist, use
+[docs/SERVER_FIRST_VALIDATION_CHECKLIST.md](./docs/SERVER_FIRST_VALIDATION_CHECKLIST.md).
+
 ## What This Prompt Tells The Agent To Do
 
 When you paste the prompt, the coding agent must:
