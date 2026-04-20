@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { buildDefaultSetupStepTemplates, buildSetupExecutionPlan, detectSetupEnvironment } from "./setup.js";
 import type { EngineConnection, SetupStep } from "./contracts.js";
 
@@ -57,6 +60,7 @@ test("setup execution prompts use local fast and local strong wording", () => {
 test("setup environment distinguishes configured local paths from connected local paths", () => {
   const configuredOnly = detectSetupEnvironment({
     env: {
+      PATH: "",
       CHIPOS_LOCAL_VENDOR: "ollama",
       CHIPOS_LOCAL_SMALL_MODEL: "qwen3:8b",
       CHIPOS_LOCAL_STRONG_MODEL: "qwen3:32b",
@@ -68,9 +72,9 @@ test("setup environment distinguishes configured local paths from connected loca
   assert.equal(configuredOnly.localRuntimeStatus, "configured");
   assert.equal(configuredOnly.localSmallModelStatus, "configured");
   assert.equal(configuredOnly.localStrongModelStatus, "configured");
-  assert.equal(configuredOnly.localRuntimeAvailable, true);
-  assert.equal(configuredOnly.localSmallModelReady, true);
-  assert.equal(configuredOnly.localStrongModelReady, true);
+  assert.equal(configuredOnly.localRuntimeAvailable, false);
+  assert.equal(configuredOnly.localSmallModelReady, false);
+  assert.equal(configuredOnly.localStrongModelReady, false);
 
   const connectedEngines: EngineConnection[] = [
     {
@@ -96,6 +100,8 @@ test("setup environment distinguishes configured local paths from connected loca
   ];
   const connected = detectSetupEnvironment({
     env: {
+      PATH: "",
+      CHIPOS_LOCAL_PROVIDER_READY: "1",
       CHIPOS_LOCAL_VENDOR: "ollama",
       CHIPOS_LOCAL_SMALL_MODEL: "qwen3:8b",
       CHIPOS_LOCAL_STRONG_MODEL: "qwen3:32b",
@@ -109,4 +115,89 @@ test("setup environment distinguishes configured local paths from connected loca
   assert.equal(connected.localStrongModelStatus, "degraded");
   assert.equal(connected.localSmallModelReady, true);
   assert.equal(connected.localStrongModelReady, false);
+});
+
+test("setup environment can detect a reachable Ollama runtime and installed local models from the machine", () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-ollama-probe-"));
+  const ollamaPath = path.join(binDir, "ollama");
+  fs.writeFileSync(
+    ollamaPath,
+    [
+      "#!/bin/sh",
+      "if [ \"$1\" = \"--version\" ]; then",
+      "  echo \"ollama version 0.6.0\"",
+      "  exit 0",
+      "fi",
+      "if [ \"$1\" = \"list\" ]; then",
+      "  echo \"NAME ID SIZE MODIFIED\"",
+      "  echo \"qwen3:8b abc123 4 GB now\"",
+      "  echo \"qwen3:32b def456 20 GB now\"",
+      "  exit 0",
+      "fi",
+      "exit 1",
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+
+  const detected = detectSetupEnvironment({
+    env: {
+      PATH: `${binDir}:${process.env.PATH || ""}`,
+      CHIPOS_LOCAL_PROVIDER_READY: "1",
+      CHIPOS_LOCAL_VENDOR: "ollama",
+      CHIPOS_LOCAL_SMALL_MODEL: "qwen3:8b",
+      CHIPOS_LOCAL_STRONG_MODEL: "qwen3:32b",
+    },
+    engines: [],
+    officialSkillPackages: [],
+  });
+
+  assert.equal(detected.localRuntimeStatus, "connected");
+  assert.equal(detected.localRuntimeAvailable, true);
+  assert.equal(detected.localSmallModelStatus, "connected");
+  assert.equal(detected.localStrongModelStatus, "connected");
+  assert.equal(detected.localSmallModelReady, true);
+  assert.equal(detected.localStrongModelReady, true);
+});
+
+test("setup environment keeps installed local models configured until the ChipOS local provider path is active", () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-ollama-configured-"));
+  const ollamaPath = path.join(binDir, "ollama");
+  fs.writeFileSync(
+    ollamaPath,
+    [
+      "#!/bin/sh",
+      "if [ \"$1\" = \"--version\" ]; then",
+      "  echo \"ollama version 0.6.0\"",
+      "  exit 0",
+      "fi",
+      "if [ \"$1\" = \"list\" ]; then",
+      "  echo \"NAME ID SIZE MODIFIED\"",
+      "  echo \"qwen3:8b abc123 4 GB now\"",
+      "  echo \"qwen3:32b def456 20 GB now\"",
+      "  exit 0",
+      "fi",
+      "exit 1",
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+
+  const detected = detectSetupEnvironment({
+    env: {
+      PATH: `${binDir}:${process.env.PATH || ""}`,
+      CHIPOS_LOCAL_VENDOR: "ollama",
+      CHIPOS_LOCAL_SMALL_MODEL: "qwen3:8b",
+      CHIPOS_LOCAL_STRONG_MODEL: "qwen3:32b",
+    },
+    engines: [],
+    officialSkillPackages: [],
+  });
+
+  assert.equal(detected.localRuntimeStatus, "configured");
+  assert.equal(detected.localRuntimeAvailable, false);
+  assert.equal(detected.localSmallModelStatus, "configured");
+  assert.equal(detected.localStrongModelStatus, "configured");
+  assert.equal(detected.localSmallModelReady, false);
+  assert.equal(detected.localStrongModelReady, false);
 });

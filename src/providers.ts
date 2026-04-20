@@ -235,6 +235,8 @@ function scoreProvider(provider: ModelProvider, request: ProviderRequest): numbe
   if (provider.supportedLanes.includes(request.lane)) score += 5;
   if (request.lane === "codex" && provider.capabilities.includes("coding")) score += 6;
   if (request.lane === "local_model" && provider.capabilities.includes("local_private")) score += 5;
+  if (request.lane === "local_model" && provider.capabilities.includes("reasoning")) score += 2;
+  if (request.lane === "local_model" && provider.capabilities.includes("coding")) score += 1;
   if (request.lane === "inline_reflex" && provider.capabilities.includes("low_latency")) score += 3;
   if (request.lane === "local_fast" && provider.capabilities.includes("low_latency")) score += 2;
   if (request.dataClassification === "restricted" && provider.capabilities.includes("local_private")) score += 2;
@@ -829,6 +831,67 @@ function readHttpProviderConfig(providerClass: ProviderClass, env: EnvSource): H
   });
 }
 
+function builtinLocalProviderConfigs(env: EnvSource): HttpProviderConfig[] {
+  const ready = env.CHIPOS_LOCAL_PROVIDER_READY === "1";
+  const explicitSingleModel = env.CHIPOS_LOCAL_MODEL?.trim();
+  const vendor = env.CHIPOS_LOCAL_VENDOR?.trim();
+  if (explicitSingleModel) {
+    const single = buildHttpProviderConfig({
+      id: env.CHIPOS_LOCAL_ID,
+      vendor,
+      driver: env.CHIPOS_LOCAL_DRIVER,
+      providerClass: "local",
+      region: env.CHIPOS_LOCAL_REGION,
+      baseUrl: env.CHIPOS_LOCAL_BASE_URL,
+      apiKey: env.CHIPOS_LOCAL_API_KEY,
+      model: explicitSingleModel,
+      timeoutMs: env.CHIPOS_LOCAL_TIMEOUT_MS ? Number(env.CHIPOS_LOCAL_TIMEOUT_MS) : undefined,
+      maxTokens: env.CHIPOS_LOCAL_MAX_TOKENS ? Number(env.CHIPOS_LOCAL_MAX_TOKENS) : undefined,
+      supportedLanes: env.CHIPOS_LOCAL_SUPPORTED_LANES,
+      capabilities: env.CHIPOS_LOCAL_CAPABILITIES,
+      priority: env.CHIPOS_LOCAL_PRIORITY ? Number(env.CHIPOS_LOCAL_PRIORITY) : 2,
+    });
+    return single ? [single] : [];
+  }
+  if (!ready || !vendor) return [];
+  const common = {
+    vendor,
+    driver: env.CHIPOS_LOCAL_DRIVER,
+    providerClass: "local" as const,
+    region: env.CHIPOS_LOCAL_REGION,
+    baseUrl: env.CHIPOS_LOCAL_BASE_URL,
+    apiKey: env.CHIPOS_LOCAL_API_KEY,
+    timeoutMs: env.CHIPOS_LOCAL_TIMEOUT_MS ? Number(env.CHIPOS_LOCAL_TIMEOUT_MS) : undefined,
+    maxTokens: env.CHIPOS_LOCAL_MAX_TOKENS ? Number(env.CHIPOS_LOCAL_MAX_TOKENS) : undefined,
+  };
+  const configs: HttpProviderConfig[] = [];
+  const smallModel = env.CHIPOS_LOCAL_SMALL_MODEL?.trim();
+  const strongModel = env.CHIPOS_LOCAL_STRONG_MODEL?.trim();
+  if (smallModel) {
+    const small = buildHttpProviderConfig({
+      id: env.CHIPOS_LOCAL_SMALL_ID || `${vendor}-local-fast`,
+      ...common,
+      model: smallModel,
+      supportedLanes: ["inline_reflex", "local_fast", "workflow_tool", "local_model"],
+      capabilities: ["general", "low_latency", "local_private"],
+      priority: env.CHIPOS_LOCAL_SMALL_PRIORITY ? Number(env.CHIPOS_LOCAL_SMALL_PRIORITY) : 3,
+    });
+    if (small) configs.push(small);
+  }
+  if (strongModel) {
+    const strong = buildHttpProviderConfig({
+      id: env.CHIPOS_LOCAL_STRONG_ID || `${vendor}-local-strong`,
+      ...common,
+      model: strongModel,
+      supportedLanes: ["local_fast", "local_strong", "workflow_tool", "local_model", "codex"],
+      capabilities: ["general", "reasoning", "coding", "local_private"],
+      priority: env.CHIPOS_LOCAL_STRONG_PRIORITY ? Number(env.CHIPOS_LOCAL_STRONG_PRIORITY) : 2,
+    });
+    if (strong) configs.push(strong);
+  }
+  return configs;
+}
+
 function readJsonProviderConfigs(env: EnvSource): HttpProviderConfig[] {
   const raw = env.CHIPOS_PROVIDERS_JSON?.trim();
   if (!raw) return [];
@@ -897,6 +960,9 @@ export class ProviderRegistry {
     const providers: ModelProvider[] = [];
     const configured = new Map<string, HttpProviderConfig>();
 
+    for (const config of builtinLocalProviderConfigs(env)) {
+      configured.set(config.id, config);
+    }
     for (const config of readJsonProviderConfigs(env)) {
       configured.set(config.id, config);
     }

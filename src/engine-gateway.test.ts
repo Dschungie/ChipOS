@@ -1,8 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import type { ProviderRequest } from "./contracts.js";
 import {
   buildManagedAccountLoginProvider,
+  detectEngineCliPathStatus,
   verifyAccountLoginEngineConnection,
 } from "./engine-gateway.js";
 
@@ -53,6 +57,35 @@ test("verifyAccountLoginEngineConnection uses the configured gateway runner", as
   assert.equal(verification.model, "codex-gateway-model");
   assert.equal(verification.accountLabel, "founder@openai");
   assert.equal(verification.output, "ACCOUNT_OK");
+});
+
+test("detectEngineCliPathStatus reports CLI and gateway availability without verifying secrets", () => {
+  const detected = detectEngineCliPathStatus("codex", {
+    PATH: "",
+    CHIPOS_CODEX_ACCOUNT_GATEWAY_COMMAND: "codex-gateway",
+  });
+
+  assert.equal(detected.installerFlavor, "codex");
+  assert.equal(detected.cliCommand, "codex");
+  assert.equal(detected.cliDetected, false);
+  assert.equal(detected.gatewayConfigured, true);
+});
+
+test("detectEngineCliPathStatus keeps CLI presence separate from verified gateway config", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "chipos-cli-path-"));
+  const fakeCodex = join(dir, "codex");
+  await writeFile(fakeCodex, "#!/bin/sh\nexit 0\n");
+  await chmod(fakeCodex, 0o755);
+  try {
+    const detected = detectEngineCliPathStatus("codex", {
+      PATH: `${dir}${delimiter}${process.env.PATH || ""}`,
+    });
+
+    assert.equal(detected.cliDetected, true);
+    assert.equal(detected.gatewayConfigured, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("buildManagedAccountLoginProvider executes requests through the installed gateway", async () => {

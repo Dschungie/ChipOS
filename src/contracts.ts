@@ -79,6 +79,14 @@ export type SetupStepStage = "bootstrap_core" | "self_expansion";
 export type SetupStepReadiness = "done" | "ready" | "waiting" | "blocked";
 export type SetupStepTaskRelation = "blocking" | "active" | "history";
 export type SetupExecutionMode = "task_dispatch" | "builtin";
+export type InstallReadinessStatus =
+  | "awaiting_owner"
+  | "bootstrap_incomplete"
+  | "fallback_usable"
+  | "engine_connected"
+  | "local_runtime_complete"
+  | "fully_ready"
+  | "recovery_blocked";
 export type SetupLocalReadinessStatus =
   | "connected"
   | "configured"
@@ -399,6 +407,7 @@ export interface SetupGuidanceSummary {
   currentStage?: SetupStepStage;
   lastErrorSummary?: string;
   founderCanChat: boolean;
+  installReadiness: InstallReadiness;
   stageSummary: SetupStageSummary;
   glyphState: SetupGlyphState;
 }
@@ -413,6 +422,7 @@ export interface OnboardingSnapshot {
   executionBias: ExecutionBias;
   operatingMode: OperatingMode;
   recovery: RecoveryState | null;
+  installReadiness: InstallReadiness;
   projects: ProjectRoot[];
   channels: Channel[];
   activeChannel: Channel | null;
@@ -432,6 +442,7 @@ export interface ChatSessionBootstrap {
   engines: EngineConnection[];
   operatingMode: OperatingMode;
   recovery: RecoveryState | null;
+  installReadiness: InstallReadiness;
   channel: Channel | null;
   project: ProjectRoot | null;
   workerSession: WorkerSession | null;
@@ -512,10 +523,116 @@ export interface SetupStarterSkillArtifact {
   summary: string;
 }
 
+export interface SetupLocalRuntimeProbeArtifact {
+  vendor: string;
+  commandAvailable: boolean;
+  runtimeReachable: boolean;
+  runtimeStatus: SetupLocalReadinessStatus;
+  providerPathReady: boolean;
+  configuredVendor?: string;
+  configuredSmallModel?: string;
+  configuredStrongModel?: string;
+  installedModels: string[];
+  autoInstallAttempted: boolean;
+  detail: string;
+}
+
+export interface SetupLocalModelProbeArtifact {
+  kind: "local_small" | "local_strong";
+  vendor: string;
+  configuredModel?: string;
+  runtimeReachable: boolean;
+  modelStatus: SetupLocalReadinessStatus;
+  providerPathReady: boolean;
+  installed: boolean;
+  installedModels: string[];
+  autoInstallAttempted: boolean;
+  detail: string;
+}
+
+export type SetupPrimaryEngineVerificationStatus =
+  | "missing"
+  | "installing"
+  | "connected"
+  | "reconnect_required";
+
+export type EngineSetupPathId =
+  | "codex_cli"
+  | "claude_cli"
+  | "api_key"
+  | "local_model_later"
+  | "human_guidance";
+
+export type EngineSetupPathStatus =
+  | "verified"
+  | "available"
+  | "needs_setup"
+  | "advanced"
+  | "deferred"
+  | "guidance";
+
+export interface EngineSetupPathChoice {
+  pathId: EngineSetupPathId;
+  title: string;
+  detail: string;
+  status: EngineSetupPathStatus;
+  installerFlavor?: InstallerFlavor;
+  authMode?: EngineAuthMode;
+  commandDetected?: boolean;
+  gatewayConfigured?: boolean;
+  recommended?: boolean;
+  nextAction?: OnboardingNextAction;
+}
+
+export interface SetupPrimaryEngineProbeArtifact {
+  installerFlavor: InstallerFlavor;
+  kind: Extract<EngineKind, "codex" | "claude_code">;
+  authMode: EngineAuthMode;
+  connectionStatus: EngineConnectionStatus | "missing";
+  verificationStatus: SetupPrimaryEngineVerificationStatus;
+  accountLabel?: string;
+  lastCheckedAt?: string;
+  lastFailureAt?: string;
+  failureReason?: string;
+  summary: string;
+  detail: string;
+  ownerAction: string;
+  enginePathPrompt: string;
+  enginePathChoices: EngineSetupPathChoice[];
+  nextAction?: OnboardingNextAction;
+}
+
 export interface SetupStepArtifacts {
   discoveredProjects?: ProjectDiscoveryCandidate[];
   starterSkills?: SetupStarterSkillArtifact[];
   healthChecks?: SetupHealthCheckArtifact;
+  localRuntimeProbe?: SetupLocalRuntimeProbeArtifact;
+  localModelProbe?: SetupLocalModelProbeArtifact;
+  primaryEngineProbe?: SetupPrimaryEngineProbeArtifact;
+}
+
+export interface InstallReadinessTransition {
+  targetStatus: "fully_ready";
+  summary: string;
+  detail: string;
+  blockers: string[];
+  nextAction?: OnboardingNextAction;
+}
+
+export type InstallMilestoneState = "pending" | "completed" | "blocked";
+
+export interface InstallReadinessMilestone {
+  state: InstallMilestoneState;
+  title: string;
+  detail: string;
+  nextAction?: OnboardingNextAction;
+}
+
+export interface InstallReadinessMilestones {
+  fallbackUsable: InstallReadinessMilestone;
+  engineConnected: InstallReadinessMilestone;
+  localRuntimeComplete: InstallReadinessMilestone;
+  fullyReady: InstallReadinessMilestone;
 }
 
 export interface SetupStageSummary {
@@ -578,8 +695,23 @@ export interface SetupProgressSnapshot {
   steps: SetupStep[];
   nextExecution: SetupExecutionPlan | null;
   founderCanChat: boolean;
+  installReadiness: InstallReadiness;
   stageSummary: SetupStageSummary;
   glyphState: SetupGlyphState;
+}
+
+export interface InstallReadiness {
+  status: InstallReadinessStatus;
+  title: string;
+  summary: string;
+  ownerClaimed: boolean;
+  handoffReady: boolean;
+  canChat: boolean;
+  fullyReady: boolean;
+  missing: string[];
+  primaryEngine: SetupPrimaryEngineProbeArtifact;
+  transition: InstallReadinessTransition;
+  milestones: InstallReadinessMilestones;
 }
 
 export interface SetupDispatchResult {

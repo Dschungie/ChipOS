@@ -338,6 +338,13 @@ test("parseEngineVerificationPayload requires an API key for api_key verificatio
   );
 });
 
+test("parseEngineVerificationPayload defaults to account-login instead of API-key verification", () => {
+  const parsed = parseEngineVerificationPayload("c1", {
+    installerFlavor: "codex",
+  });
+  assert.equal(parsed.authMode, "account_login");
+});
+
 test("parseSkillInstallPayload accepts official and custom skill install requests", () => {
   const official = parseSkillInstallPayload("c1", {
     packageId: "official_customer_intake",
