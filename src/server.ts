@@ -2730,11 +2730,10 @@ const server = http.createServer(async (req, res) => {
           message: error instanceof Error ? error.message : "Engine verification failed",
         },
       });
-      return sendError(
-        res,
-        error instanceof ValidationError ? 422 : 400,
-        error instanceof Error ? error.message : "Engine verification failed"
-      );
+      return sendJson(res, error instanceof ValidationError ? 422 : 400, {
+        error: error instanceof Error ? error.message : "Engine verification failed",
+        engine: failedEngine,
+      });
     }
   }
 

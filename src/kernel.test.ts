@@ -9,6 +9,74 @@ import { KernelStateStore } from "./storage.js";
 
 process.env.CHIPOS_ALLOW_DEV_BOOTSTRAP = "1";
 
+function createFakeOllamaPath(models: string[]): string {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-fake-ollama-"));
+  const gitPath = process.env.PATH?.split(path.delimiter)
+    .map((entry) => path.join(entry, "git"))
+    .find((candidate) => fs.existsSync(candidate));
+  if (gitPath) {
+    fs.symlinkSync(gitPath, path.join(binDir, "git"));
+  }
+  const ollamaPath = path.join(binDir, "ollama");
+  const lines = [
+    "#!/bin/sh",
+    "if [ \"$1\" = \"--version\" ]; then",
+    "  echo \"ollama version 0.6.0\"",
+    "  exit 0",
+    "fi",
+    "if [ \"$1\" = \"list\" ]; then",
+    "  echo \"NAME ID SIZE MODIFIED\"",
+  ];
+  for (const model of models) {
+    lines.push(`  echo \"${model} test-id 4 GB now\"`);
+  }
+  lines.push("  exit 0");
+  lines.push("fi");
+  lines.push("exit 1");
+  lines.push("");
+  fs.writeFileSync(ollamaPath, lines.join("\n"), { mode: 0o755 });
+  return binDir;
+}
+
+function createGitOnlyPath(): string {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-git-only-"));
+  const gitPath = process.env.PATH?.split(path.delimiter)
+    .map((entry) => path.join(entry, "git"))
+    .find((candidate) => fs.existsSync(candidate));
+  if (gitPath) {
+    fs.symlinkSync(gitPath, path.join(binDir, "git"));
+  }
+  return binDir;
+}
+
+async function advanceSetupToStep(
+  kernel: ChipKernel,
+  input: {
+    companyId: string;
+    workspaceId: string;
+    channelId: string;
+    targetKind: string;
+  }
+) {
+  let setup = kernel.getSetupProgress({
+    companyId: input.companyId,
+    workspaceId: input.workspaceId,
+  });
+  for (let attempt = 0; attempt < 10 && setup.nextExecution && setup.nextExecution.kind !== input.targetKind; attempt += 1) {
+    await kernel.dispatchNextSetupExecution({
+      companyId: input.companyId,
+      workspaceId: input.workspaceId,
+      channelId: input.channelId,
+      automatic: true,
+    });
+    setup = kernel.getSetupProgress({
+      companyId: input.companyId,
+      workspaceId: input.workspaceId,
+    });
+  }
+  return setup;
+}
+
 test("ChipKernel routes code tasks into the code app and falls back locally without a connected primary engine", async () => {
   const kernel = new ChipKernel({ persist: false });
   const task = await kernel.handleTask({
@@ -3379,9 +3447,9 @@ test("ChipKernel builds a localized onboarding snapshot and activates the Genera
   assert.match(onboardingBefore.message, /bevorzugt lokal/i);
   assert.equal(onboardingBefore.discoveredProjects.some((entry) => entry.rootPath === discoveredRoot), true);
   assert.equal(onboardingBefore.hasMoreDiscoveredProjects, false);
-  assert.equal(onboardingBefore.setup?.status, "running");
+  assert.equal(onboardingBefore.setup?.status, "failed");
   assert.equal(onboardingBefore.nextActions.some((entry) => entry.kind === "connect_engine"), true);
-  assert.equal(onboardingBefore.nextActions.some((entry) => entry.kind === "review_setup"), true);
+  assert.equal(onboardingBefore.nextActions.some((entry) => entry.kind === "review_setup"), false);
   assert.equal(onboardingBefore.nextActions.some((entry) => entry.kind === "create_project"), true);
   assert.equal(onboardingBefore.nextActions.some((entry) => entry.rootPath === discoveredRoot), true);
 
@@ -3410,9 +3478,154 @@ test("ChipKernel builds a localized onboarding snapshot and activates the Genera
   });
   assert.equal(onboardingAfter.activeChannel?.channelId, activated.channel.channelId);
   assert.equal(onboardingAfter.hasMoreDiscoveredProjects, false);
-  assert.equal(onboardingAfter.setup?.status, "running");
-  assert.equal(onboardingAfter.nextActions.some((entry) => entry.kind === "review_setup"), true);
+  assert.equal(onboardingAfter.setup?.status, "failed");
+  assert.equal(onboardingAfter.nextActions.some((entry) => entry.kind === "review_setup"), false);
   assert.equal(onboardingAfter.nextActions.some((entry) => entry.kind === "continue_chat"), true);
+});
+
+test("ChipKernel surfaces failed primary-engine health directly in setup readiness", () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertOwnerProfile({
+    companyId: "c18engine",
+    email: "founder@example.com",
+    preferredLanguage: "en",
+    password: "founder-secret",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c18engine",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "account_login",
+    status: "disconnected",
+    failureReason: "Incorrect API key provided.",
+  });
+  const project = kernel.createProjectRoot({
+    companyId: "c18engine",
+    workspaceId: "w18engine",
+    label: "Company app",
+    rootPath: "/srv/company-app-engine",
+    source: "server_existing",
+    gitInitialized: true,
+  });
+  kernel.activateProject({
+    companyId: "c18engine",
+    workspaceId: "w18engine",
+    projectId: project.projectId,
+  });
+
+  const setup = kernel.getSetupProgress({
+    companyId: "c18engine",
+    workspaceId: "w18engine",
+  });
+  const primaryEngineStep = setup.steps.find((step) => step.kind === "confirm_primary_engine_health");
+  assert.equal(primaryEngineStep?.status, "failed");
+  assert.equal(primaryEngineStep?.readiness, "blocked");
+  assert.equal(primaryEngineStep?.errorSummary, "Incorrect API key provided.");
+  assert.equal(primaryEngineStep?.lastTaskSummary, "Incorrect API key provided.");
+  assert.equal(primaryEngineStep?.recommendedAction?.kind, "connect_engine");
+  assert.equal(primaryEngineStep?.artifacts?.primaryEngineProbe?.verificationStatus, "reconnect_required");
+  assert.equal(primaryEngineStep?.artifacts?.primaryEngineProbe?.detail, "Incorrect API key provided.");
+  assert.equal(
+    primaryEngineStep?.artifacts?.primaryEngineProbe?.enginePathPrompt,
+    "Choose how ChipOS should think and run."
+  );
+  assert.equal(
+    primaryEngineStep?.artifacts?.primaryEngineProbe?.enginePathChoices.some(
+      (choice) =>
+        choice.pathId === "codex_cli" &&
+        choice.authMode === "account_login" &&
+        choice.title === "Use Codex CLI"
+    ),
+    true
+  );
+  assert.equal(
+    primaryEngineStep?.artifacts?.primaryEngineProbe?.enginePathChoices.some(
+      (choice) => choice.pathId === "api_key" && choice.status === "advanced"
+    ),
+    true
+  );
+  assert.equal(
+    primaryEngineStep?.artifacts?.primaryEngineProbe?.nextAction?.kind,
+    "connect_engine"
+  );
+  assert.equal(setup.installReadiness.missing.some((entry) => /primary engine/i.test(entry)), true);
+  assert.equal(setup.installReadiness.primaryEngine.verificationStatus, "reconnect_required");
+  assert.equal(setup.installReadiness.primaryEngine.detail, "Incorrect API key provided.");
+  assert.equal(setup.installReadiness.transition.targetStatus, "fully_ready");
+  assert.equal(setup.installReadiness.transition.nextAction?.kind, "connect_engine");
+  assert.equal(setup.installReadiness.milestones.engineConnected.state, "blocked");
+  assert.equal(setup.installReadiness.milestones.localRuntimeComplete.state, "blocked");
+  assert.equal(setup.plan.status, "failed");
+});
+
+test("ChipKernel advances from reconnect_required to engine-connected after a successful primary-engine verify", async () => {
+  const kernel = new ChipKernel({
+    persist: false,
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          output_text: "ENGINE_OK",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )) as typeof fetch,
+  });
+  kernel.upsertOwnerProfile({
+    companyId: "c18engineok",
+    email: "founder@example.com",
+    preferredLanguage: "en",
+    password: "founder-secret",
+  });
+  const disconnected = kernel.upsertEngineConnection({
+    companyId: "c18engineok",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "api_key",
+    status: "disconnected",
+    accountLabel: "founder@openai",
+    failureReason: "Incorrect API key provided.",
+  });
+  const project = kernel.createProjectRoot({
+    companyId: "c18engineok",
+    workspaceId: "w18engineok",
+    label: "Company app",
+    rootPath: "/srv/company-app-engine-ok",
+    source: "server_existing",
+    gitInitialized: true,
+  });
+  kernel.activateProject({
+    companyId: "c18engineok",
+    workspaceId: "w18engineok",
+    projectId: project.projectId,
+  });
+
+  const before = kernel.getSetupProgress({
+    companyId: "c18engineok",
+    workspaceId: "w18engineok",
+  });
+  assert.equal(before.installReadiness.primaryEngine.verificationStatus, "reconnect_required");
+  assert.equal(before.installReadiness.milestones.engineConnected.state, "blocked");
+
+  await kernel.verifyEngineConnection({
+    companyId: "c18engineok",
+    engineId: disconnected.engineId,
+    installerFlavor: "codex",
+    authMode: "api_key",
+    accountLabel: "founder@openai",
+    apiKey: "openai-secret",
+  });
+
+  const after = kernel.getSetupProgress({
+    companyId: "c18engineok",
+    workspaceId: "w18engineok",
+  });
+  const primaryEngineStep = after.steps.find((step) => step.kind === "confirm_primary_engine_health");
+  assert.equal(primaryEngineStep?.status, "completed");
+  assert.equal(after.plan.status, "running");
+  assert.equal(after.installReadiness.status, "engine_connected");
+  assert.equal(after.installReadiness.primaryEngine.verificationStatus, "connected");
+  assert.equal(after.installReadiness.milestones.engineConnected.state, "completed");
+  assert.equal(after.installReadiness.milestones.localRuntimeComplete.state, "blocked");
+  assert.equal(after.installReadiness.transition.nextAction?.kind, "finish_local_setup");
 });
 
 test("ChipKernel surfaces local readiness guidance when prefer_local is configured but no local model is connected", () => {
@@ -3671,10 +3884,10 @@ test("ChipKernel builds a unified chat bootstrap and guidance for the active Gen
   assert.equal(bootstrap.recentTasks[0]?.taskId, secondTask.taskId);
   assert.equal(bootstrap.recentTasks[1]?.taskId, firstTask.taskId);
   assert.equal(guidance.warnings.some((entry) => /local fallback/i.test(entry)), true);
-  assert.equal(guidance.setup?.status, "running");
+  assert.equal(guidance.setup?.status, "failed");
   assert.equal(guidance.suggestedPrompts.some((entry) => entry.includes("Company app")), true);
   assert.equal(guidance.suggestedPrompts.some((entry) => /background setup|buoc background/i.test(entry)), true);
-  assert.equal(guidance.nextActions.some((entry) => entry.kind === "review_setup"), true);
+  assert.equal(guidance.nextActions.some((entry) => entry.kind === "review_setup"), false);
   assert.equal(guidance.nextActions.some((entry) => entry.kind === "continue_chat"), true);
   assert.equal(guidance.hasMoreDiscoveredProjects, false);
 });
@@ -3975,6 +4188,7 @@ test("ChipKernel can open a child workstream channel beneath the General root", 
   assert.equal(bootstrap.channel?.channelId, workstream.channelId);
   assert.equal(bootstrap.channel?.parentChannelId, activated.channel.channelId);
   assert.equal(bootstrap.project?.projectId, project.projectId);
+  assert.equal(bootstrap.installReadiness.status, "awaiting_owner");
 });
 
 test("ChipKernel reopens onboarding in the last activated child workstream for a workspace", () => {
@@ -4035,6 +4249,9 @@ test("ChipKernel creates a background setup progress snapshot for post-bootstrap
   assert.equal(setup.plan.phase, "background_expansion");
   assert.equal(setup.plan.status, "running");
   assert.equal(setup.founderCanChat, true);
+  assert.equal(setup.installReadiness.status, "bootstrap_incomplete");
+  assert.equal(setup.installReadiness.ownerClaimed, true);
+  assert.equal(setup.installReadiness.handoffReady, false);
   assert.equal(setup.steps.length >= 8, true);
   assert.equal(setup.stageSummary.bootstrapCoreTotal > 0, true);
   assert.equal(setup.stageSummary.selfExpansionTotal > 0, true);
@@ -4069,6 +4286,8 @@ test("ChipKernel creates a background setup progress snapshot for post-bootstrap
     ),
     true
   );
+  assert.equal(setup.installReadiness.primaryEngine.verificationStatus, "missing");
+  assert.equal(setup.installReadiness.transition.nextAction?.kind, "connect_engine");
   assert.equal(setup.steps.some((step) => step.actionable), false);
   assert.equal(
     setup.steps.some(
@@ -4120,7 +4339,7 @@ test("ChipKernel can update setup steps and advance expansion progress", () => {
   assert.equal(updated.plan.percentComplete > first.plan.percentComplete, true);
 });
 
-test("ChipKernel auto-completes local runtime and model setup steps when local config is present", () => {
+test("ChipKernel does not auto-complete local runtime and model setup steps from config alone", () => {
   const previousLocalVendor = process.env.CHIPOS_LOCAL_VENDOR;
   const previousLocalSmall = process.env.CHIPOS_LOCAL_SMALL_MODEL;
   const previousLocalStrong = process.env.CHIPOS_LOCAL_STRONG_MODEL;
@@ -4144,15 +4363,15 @@ test("ChipKernel auto-completes local runtime and model setup steps when local c
 
     assert.equal(
       setup.steps.some((step) => step.kind === "install_local_runtime" && step.status === "completed"),
-      true
+      false
     );
     assert.equal(
       setup.steps.some((step) => step.kind === "install_local_small_model" && step.status === "completed"),
-      true
+      false
     );
     assert.equal(
       setup.steps.some((step) => step.kind === "install_local_strong_model" && step.status === "completed"),
-      true
+      false
     );
     assert.equal(
       setup.steps.some(
@@ -4173,13 +4392,18 @@ test("ChipKernel auto-completes local runtime and model setup steps when local c
   }
 });
 
-test("ChipKernel can dispatch the next actionable setup step into a real task", async () => {
+test("ChipKernel can safely verify the local strong-model path through built-in bring-up logic", async () => {
   const previousLocalVendor = process.env.CHIPOS_LOCAL_VENDOR;
   const previousLocalSmall = process.env.CHIPOS_LOCAL_SMALL_MODEL;
   const previousLocalStrong = process.env.CHIPOS_LOCAL_STRONG_MODEL;
+  const previousLocalProviderReady = process.env.CHIPOS_LOCAL_PROVIDER_READY;
+  const previousPath = process.env.PATH;
+  const gitOnlyPath = createGitOnlyPath();
   process.env.CHIPOS_LOCAL_VENDOR = "ollama";
   process.env.CHIPOS_LOCAL_SMALL_MODEL = "qwen3:8b";
-  delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
+  process.env.CHIPOS_LOCAL_STRONG_MODEL = "qwen3:30b";
+  process.env.CHIPOS_LOCAL_PROVIDER_READY = "1";
+  process.env.PATH = gitOnlyPath;
 
   try {
     const kernel = new ChipKernel({ persist: false });
@@ -4196,6 +4420,14 @@ test("ChipKernel can dispatch the next actionable setup step into a real task", 
       authMode: "account_login",
       status: "connected",
     });
+    kernel.upsertEngineConnection({
+      companyId: "c181vx",
+      installerFlavor: "codex",
+      kind: "local_small",
+      authMode: "account_login",
+      status: "connected",
+      accountLabel: "Local fast runtime",
+    });
     const project = kernel.createProjectRoot({
       companyId: "c181vx",
       workspaceId: "w181vx",
@@ -4210,9 +4442,11 @@ test("ChipKernel can dispatch the next actionable setup step into a real task", 
       projectId: project.projectId,
     });
 
-    const setup = kernel.getSetupProgress({
+    const setup = await advanceSetupToStep(kernel, {
       companyId: "c181vx",
       workspaceId: "w181vx",
+      channelId: activated.channel.channelId,
+      targetKind: "install_local_strong_model",
     });
     assert.equal(setup.nextExecution?.kind, "install_local_strong_model");
 
@@ -4226,15 +4460,17 @@ test("ChipKernel can dispatch the next actionable setup step into a real task", 
     const completedStep = dispatched.snapshot.steps.find(
       (step) => step.setupStepId === dispatched.execution.setupStepId
     );
-    assert.ok(dispatched.task);
+    assert.equal(dispatched.execution.kind, "install_local_strong_model");
+    assert.equal(dispatched.task, null);
+    assert.equal(dispatched.execution.executionMode, "builtin");
     assert.equal(dispatched.execution.requestedAppId, "code");
-    assert.equal(dispatched.task.request.channelId, activated.channel.channelId);
-    assert.equal(dispatched.task.status, "completed");
-    assert.equal(dispatched.task.request.metadata?.setupAutomaticDispatch, true);
-    assert.equal(completedStep?.status, "completed");
-    assert.equal(completedStep?.lastTaskId, dispatched.task.taskId);
-    assert.equal(completedStep?.lastTaskStatus, "completed");
-    assert.equal(completedStep?.lastTaskRelation, "history");
+    assert.equal(completedStep?.status, "pending");
+    assert.equal(completedStep?.lastTaskId, undefined);
+    assert.equal(completedStep?.lastTaskStatus, undefined);
+    assert.match(String(completedStep?.lastTaskSummary || ""), /runtime is not reachable/i);
+    assert.equal(completedStep?.artifacts?.localModelProbe?.runtimeReachable, false);
+    assert.equal(completedStep?.artifacts?.localModelProbe?.installed, false);
+    assert.equal(completedStep?.artifacts?.localModelProbe?.configuredModel, "qwen3:30b");
     const setupMemory = kernel.getMemory("c181vx").nodes;
     assert.equal(
       setupMemory.some(
@@ -4243,7 +4479,7 @@ test("ChipKernel can dispatch the next actionable setup step into a real task", 
           entry.workspaceId === "w181vx" &&
           entry.relationshipId === dispatched.execution.setupStepId &&
           entry.tags.includes("setup") &&
-          entry.tags.includes("completed") &&
+          entry.tags.includes("checked") &&
           entry.tags.includes("install_local_strong_model") &&
           entry.tags.includes("bringup")
       ),
@@ -4256,6 +4492,11 @@ test("ChipKernel can dispatch the next actionable setup step into a real task", 
     else process.env.CHIPOS_LOCAL_SMALL_MODEL = previousLocalSmall;
     if (previousLocalStrong === undefined) delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
     else process.env.CHIPOS_LOCAL_STRONG_MODEL = previousLocalStrong;
+    if (previousLocalProviderReady === undefined) delete process.env.CHIPOS_LOCAL_PROVIDER_READY;
+    else process.env.CHIPOS_LOCAL_PROVIDER_READY = previousLocalProviderReady;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    fs.rmSync(gitOnlyPath, { recursive: true, force: true });
   }
 });
 
@@ -4263,9 +4504,11 @@ test("ChipKernel dispatches built-in setup steps once the task-backed prerequisi
   const previousLocalVendor = process.env.CHIPOS_LOCAL_VENDOR;
   const previousLocalSmall = process.env.CHIPOS_LOCAL_SMALL_MODEL;
   const previousLocalStrong = process.env.CHIPOS_LOCAL_STRONG_MODEL;
+  const previousLocalProviderReady = process.env.CHIPOS_LOCAL_PROVIDER_READY;
   process.env.CHIPOS_LOCAL_VENDOR = "ollama";
   process.env.CHIPOS_LOCAL_SMALL_MODEL = "qwen3:8b";
   process.env.CHIPOS_LOCAL_STRONG_MODEL = "qwen3:30b";
+  process.env.CHIPOS_LOCAL_PROVIDER_READY = "1";
 
   try {
     const kernel = new ChipKernel({ persist: false });
@@ -4281,6 +4524,22 @@ test("ChipKernel dispatches built-in setup steps once the task-backed prerequisi
       kind: "codex",
       authMode: "account_login",
       status: "connected",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c181builtin",
+      installerFlavor: "codex",
+      kind: "local_small",
+      authMode: "account_login",
+      status: "connected",
+      accountLabel: "Local fast runtime",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c181builtin",
+      installerFlavor: "codex",
+      kind: "local_strong",
+      authMode: "account_login",
+      status: "connected",
+      accountLabel: "Local strong runtime",
     });
     const project = kernel.createProjectRoot({
       companyId: "c181builtin",
@@ -4300,6 +4559,10 @@ test("ChipKernel dispatches built-in setup steps once the task-backed prerequisi
       companyId: "c181builtin",
       workspaceId: "w181builtin",
     });
+    assert.equal(setup.installReadiness.status, "local_runtime_complete");
+    assert.equal(setup.installReadiness.milestones.engineConnected.state, "completed");
+    assert.equal(setup.installReadiness.milestones.localRuntimeComplete.state, "completed");
+    assert.equal(setup.installReadiness.transition.nextAction?.kind, "review_setup");
     assert.equal(setup.nextExecution?.kind, "scan_safe_project_roots");
     assert.equal(setup.nextExecution?.executionMode, "builtin");
 
@@ -4341,6 +4604,8 @@ test("ChipKernel dispatches built-in setup steps once the task-backed prerequisi
     else process.env.CHIPOS_LOCAL_SMALL_MODEL = previousLocalSmall;
     if (previousLocalStrong === undefined) delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
     else process.env.CHIPOS_LOCAL_STRONG_MODEL = previousLocalStrong;
+    if (previousLocalProviderReady === undefined) delete process.env.CHIPOS_LOCAL_PROVIDER_READY;
+    else process.env.CHIPOS_LOCAL_PROVIDER_READY = previousLocalProviderReady;
   }
 });
 
@@ -4348,6 +4613,7 @@ test("ChipKernel reuses setup artifacts in onboarding and guidance after built-i
   const previousLocalVendor = process.env.CHIPOS_LOCAL_VENDOR;
   const previousLocalSmall = process.env.CHIPOS_LOCAL_SMALL_MODEL;
   const previousLocalStrong = process.env.CHIPOS_LOCAL_STRONG_MODEL;
+  const previousLocalProviderReady = process.env.CHIPOS_LOCAL_PROVIDER_READY;
   const previousDiscoveryRoots = process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS;
   const previousPath = process.env.PATH;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-setup-artifacts-"));
@@ -4357,6 +4623,7 @@ test("ChipKernel reuses setup artifacts in onboarding and guidance after built-i
   process.env.CHIPOS_LOCAL_VENDOR = "ollama";
   process.env.CHIPOS_LOCAL_SMALL_MODEL = "qwen3:8b";
   process.env.CHIPOS_LOCAL_STRONG_MODEL = "qwen3:30b";
+  process.env.CHIPOS_LOCAL_PROVIDER_READY = "1";
   process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS = root;
 
   try {
@@ -4373,6 +4640,22 @@ test("ChipKernel reuses setup artifacts in onboarding and guidance after built-i
       kind: "codex",
       authMode: "account_login",
       status: "connected",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c181artifact",
+      installerFlavor: "codex",
+      kind: "local_small",
+      authMode: "account_login",
+      status: "connected",
+      accountLabel: "Local fast runtime",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c181artifact",
+      installerFlavor: "codex",
+      kind: "local_strong",
+      authMode: "account_login",
+      status: "connected",
+      accountLabel: "Local strong runtime",
     });
     const project = kernel.createProjectRoot({
       companyId: "c181artifact",
@@ -4430,7 +4713,7 @@ test("ChipKernel reuses setup artifacts in onboarding and guidance after built-i
       workspaceId: "w181artifact",
       channelId: activated.channel.channelId,
     });
-    assert.equal(guidance.warnings.some((entry) => /local runtime is not ready yet/i.test(entry)), true);
+    assert.equal(guidance.warnings.some((entry) => /local runtime is not ready yet/i.test(entry)), false);
     assert.equal(
       guidance.suggestedPrompts.some((entry) => /starter skills chipos has already prepared/i.test(entry)),
       true
@@ -4521,6 +4804,8 @@ test("ChipKernel reuses setup artifacts in onboarding and guidance after built-i
     else process.env.CHIPOS_LOCAL_SMALL_MODEL = previousLocalSmall;
     if (previousLocalStrong === undefined) delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
     else process.env.CHIPOS_LOCAL_STRONG_MODEL = previousLocalStrong;
+    if (previousLocalProviderReady === undefined) delete process.env.CHIPOS_LOCAL_PROVIDER_READY;
+    else process.env.CHIPOS_LOCAL_PROVIDER_READY = previousLocalProviderReady;
     if (previousDiscoveryRoots === undefined) delete process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS;
     else process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS = previousDiscoveryRoots;
     if (previousPath === undefined) delete process.env.PATH;
@@ -4597,8 +4882,10 @@ test("ChipKernel marks approval-waiting setup tasks as the blocking reason", asy
   const previousLocalVendor = process.env.CHIPOS_LOCAL_VENDOR;
   const previousLocalSmall = process.env.CHIPOS_LOCAL_SMALL_MODEL;
   const previousLocalStrong = process.env.CHIPOS_LOCAL_STRONG_MODEL;
+  const previousLocalProviderReady = process.env.CHIPOS_LOCAL_PROVIDER_READY;
   process.env.CHIPOS_LOCAL_VENDOR = "ollama";
   process.env.CHIPOS_LOCAL_SMALL_MODEL = "qwen3:8b";
+  process.env.CHIPOS_LOCAL_PROVIDER_READY = "1";
   delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
 
   try {
@@ -4615,6 +4902,14 @@ test("ChipKernel marks approval-waiting setup tasks as the blocking reason", asy
       kind: "codex",
       authMode: "account_login",
       status: "connected",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c181vy",
+      installerFlavor: "codex",
+      kind: "local_small",
+      authMode: "account_login",
+      status: "connected",
+      accountLabel: "Local fast runtime",
     });
     const project = kernel.createProjectRoot({
       companyId: "c181vy",
@@ -4707,15 +5002,19 @@ test("ChipKernel marks approval-waiting setup tasks as the blocking reason", asy
     else process.env.CHIPOS_LOCAL_SMALL_MODEL = previousLocalSmall;
     if (previousLocalStrong === undefined) delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
     else process.env.CHIPOS_LOCAL_STRONG_MODEL = previousLocalStrong;
+    if (previousLocalProviderReady === undefined) delete process.env.CHIPOS_LOCAL_PROVIDER_READY;
+    else process.env.CHIPOS_LOCAL_PROVIDER_READY = previousLocalProviderReady;
   }
 });
 
 test("ChipKernel can pause setup and surface resume guidance", () => {
   const previousLocalVendor = process.env.CHIPOS_LOCAL_VENDOR;
   const previousLocalSmall = process.env.CHIPOS_LOCAL_SMALL_MODEL;
+  const previousLocalProviderReady = process.env.CHIPOS_LOCAL_PROVIDER_READY;
   delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
   process.env.CHIPOS_LOCAL_VENDOR = "ollama";
   process.env.CHIPOS_LOCAL_SMALL_MODEL = "qwen3:8b";
+  process.env.CHIPOS_LOCAL_PROVIDER_READY = "1";
 
   try {
     const kernel = new ChipKernel({ persist: false });
@@ -4731,6 +5030,14 @@ test("ChipKernel can pause setup and surface resume guidance", () => {
       kind: "codex",
       authMode: "account_login",
       status: "connected",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c181vp",
+      installerFlavor: "codex",
+      kind: "local_small",
+      authMode: "account_login",
+      status: "connected",
+      accountLabel: "Local fast runtime",
     });
     const project = kernel.createProjectRoot({
       companyId: "c181vp",
@@ -4780,6 +5087,8 @@ test("ChipKernel can pause setup and surface resume guidance", () => {
     else process.env.CHIPOS_LOCAL_VENDOR = previousLocalVendor;
     if (previousLocalSmall === undefined) delete process.env.CHIPOS_LOCAL_SMALL_MODEL;
     else process.env.CHIPOS_LOCAL_SMALL_MODEL = previousLocalSmall;
+    if (previousLocalProviderReady === undefined) delete process.env.CHIPOS_LOCAL_PROVIDER_READY;
+    else process.env.CHIPOS_LOCAL_PROVIDER_READY = previousLocalProviderReady;
   }
 });
 
@@ -4854,13 +5163,83 @@ test("ChipKernel can resume failed background setup steps", () => {
   );
 });
 
+test("ChipKernel does not mark readiness as handoff-ready when the session project is only a fallback", () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertOwnerProfile({
+    companyId: "c181r",
+    email: "founder@example.com",
+    preferredLanguage: "en",
+    password: "founder-secret",
+  });
+  const project = kernel.createProjectRoot({
+    companyId: "c181r",
+    workspaceId: "w181r",
+    label: "Loose project",
+    rootPath: "/srv/loose-project",
+    source: "server_existing",
+    gitInitialized: true,
+  });
+
+  const bootstrap = kernel.getChatSessionBootstrap({
+    companyId: "c181r",
+    workspaceId: "w181r",
+  });
+
+  assert.equal(bootstrap.project?.projectId, project.projectId);
+  assert.equal(bootstrap.channel, null);
+  assert.equal(bootstrap.installReadiness.status, "bootstrap_incomplete");
+  assert.equal(bootstrap.installReadiness.handoffReady, false);
+  assert.equal(bootstrap.ready, false);
+});
+
+test("ChipKernel localizes readiness summaries through setup and onboarding", () => {
+  const kernel = new ChipKernel({ persist: false });
+  kernel.upsertOwnerProfile({
+    companyId: "c181de",
+    email: "gruender@example.com",
+    preferredLanguage: "de",
+    password: "gruender-secret",
+  });
+  const project = kernel.createProjectRoot({
+    companyId: "c181de",
+    workspaceId: "w181de",
+    label: "Firmen-App",
+    rootPath: "/srv/firmen-app",
+    source: "server_existing",
+    gitInitialized: true,
+  });
+  kernel.activateProject({
+    companyId: "c181de",
+    workspaceId: "w181de",
+    projectId: project.projectId,
+  });
+
+  const setup = kernel.getSetupProgress({
+    companyId: "c181de",
+    workspaceId: "w181de",
+  });
+  const onboarding = kernel.getOnboardingSnapshot({
+    companyId: "c181de",
+    workspaceId: "w181de",
+  });
+
+  assert.match(setup.installReadiness.title, /Fallback nutzbar|Bootstrap unvollstaendig|Owner-Handoff ausstehend/);
+  assert.match(setup.installReadiness.summary, /Founder-Workspace|Fallback|primaere Engine|Hintergrund-Setup/);
+  assert.equal(/founder workspace|background setup|primary engine/i.test(setup.installReadiness.summary), false);
+  assert.equal(onboarding.setup?.installReadiness.summary, setup.installReadiness.summary);
+  assert.match(onboarding.message, /Founder-Workspace|Hintergrund-Setup/);
+});
+
 test("ChipKernel tags retried local setup execution as recovery in workflow memory", async () => {
   const previousLocalVendor = process.env.CHIPOS_LOCAL_VENDOR;
   const previousLocalSmall = process.env.CHIPOS_LOCAL_SMALL_MODEL;
   const previousLocalStrong = process.env.CHIPOS_LOCAL_STRONG_MODEL;
+  const previousPath = process.env.PATH;
+  const gitOnlyPath = createGitOnlyPath();
   process.env.CHIPOS_LOCAL_VENDOR = "ollama";
   process.env.CHIPOS_LOCAL_SMALL_MODEL = "qwen3:8b";
-  delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
+  process.env.CHIPOS_LOCAL_STRONG_MODEL = "qwen3:30b";
+  process.env.PATH = gitOnlyPath;
 
   try {
     const kernel = new ChipKernel({ persist: false });
@@ -4891,43 +5270,37 @@ test("ChipKernel tags retried local setup execution as recovery in workflow memo
       projectId: project.projectId,
     });
 
-    const initial = kernel.getSetupProgress({
+    const initial = await advanceSetupToStep(kernel, {
       companyId: "c181recover",
       workspaceId: "w181recover",
+      channelId: activated.channel.channelId,
+      targetKind: "install_local_runtime",
     });
-    const strongModelStep = initial.steps.find((step) => step.kind === "install_local_strong_model");
-    assert.ok(strongModelStep);
+    const runtimeStep = initial.steps.find((step) => step.kind === "install_local_runtime");
+    assert.ok(runtimeStep);
 
     kernel.updateSetupStep({
       companyId: "c181recover",
       workspaceId: "w181recover",
-      setupStepId: strongModelStep.setupStepId,
+      setupStepId: runtimeStep.setupStepId,
       status: "failed",
-      errorSummary: "Transient local model setup failure.",
+      errorSummary: "Runtime mirror timed out while checking the local runtime.",
     });
-    kernel.resumeSetup({
-      companyId: "c181recover",
-      workspaceId: "w181recover",
-    });
-
-    const dispatched = await kernel.dispatchNextSetupExecution({
-      companyId: "c181recover",
-      workspaceId: "w181recover",
-      channelId: activated.channel.channelId,
-      automatic: true,
-    });
+    const cycle = await kernel.runAutomaticSetupCycle();
+    assert.equal(cycle.entries.some((entry) => entry.status === "retried"), true);
+    assert.equal(cycle.entries.some((entry) => entry.status === "dispatched"), true);
 
     const history = kernel.pageMemory({
       companyId: "c181recover",
-      relationshipId: strongModelStep.setupStepId,
-      tags: ["setup", "install_local_strong_model"],
+      relationshipId: runtimeStep.setupStepId,
+      tags: ["setup", "install_local_runtime"],
       limit: 10,
     });
     assert.equal(
       history.nodes.some(
         (entry) =>
-          entry.relationshipId === dispatched.execution.setupStepId &&
-          entry.tags.includes("completed") &&
+          entry.relationshipId === runtimeStep.setupStepId &&
+          entry.tags.includes("checked") &&
           entry.tags.includes("recovery")
       ),
       true
@@ -4939,15 +5312,22 @@ test("ChipKernel tags retried local setup execution as recovery in workflow memo
     else process.env.CHIPOS_LOCAL_SMALL_MODEL = previousLocalSmall;
     if (previousLocalStrong === undefined) delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
     else process.env.CHIPOS_LOCAL_STRONG_MODEL = previousLocalStrong;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    fs.rmSync(gitOnlyPath, { recursive: true, force: true });
   }
 });
 
 test("ChipKernel can automatically retry a transient setup failure within the retry budget", async () => {
   const previousLocalVendor = process.env.CHIPOS_LOCAL_VENDOR;
   const previousLocalSmall = process.env.CHIPOS_LOCAL_SMALL_MODEL;
-  delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
+  const previousLocalStrong = process.env.CHIPOS_LOCAL_STRONG_MODEL;
+  const previousPath = process.env.PATH;
+  const gitOnlyPath = createGitOnlyPath();
   process.env.CHIPOS_LOCAL_VENDOR = "ollama";
   process.env.CHIPOS_LOCAL_SMALL_MODEL = "qwen3:8b";
+  process.env.CHIPOS_LOCAL_STRONG_MODEL = "qwen3:30b";
+  process.env.PATH = gitOnlyPath;
 
   try {
     const kernel = new ChipKernel({ persist: false, automaticSetupRetryLimit: 2 });
@@ -4972,17 +5352,19 @@ test("ChipKernel can automatically retry a transient setup failure within the re
       source: "server_existing",
       gitInitialized: true,
     });
-    kernel.activateProject({
+    const activated = kernel.activateProject({
       companyId: "c181retry",
       workspaceId: "w181retry",
       projectId: project.projectId,
     });
 
-    const first = kernel.getSetupProgress({
+    const first = await advanceSetupToStep(kernel, {
       companyId: "c181retry",
       workspaceId: "w181retry",
+      channelId: activated.channel.channelId,
+      targetKind: "install_local_runtime",
     });
-    const targetStep = first.steps.find((step) => step.kind === "install_local_strong_model");
+    const targetStep = first.steps.find((step) => step.kind === "install_local_runtime");
     assert.ok(targetStep);
 
     kernel.updateSetupStep({
@@ -4990,7 +5372,7 @@ test("ChipKernel can automatically retry a transient setup failure within the re
       workspaceId: "w181retry",
       setupStepId: targetStep.setupStepId,
       status: "failed",
-      errorSummary: "Runtime mirror timed out while downloading the local model.",
+      errorSummary: "Runtime mirror timed out while checking the local runtime.",
     });
 
     const failedSnapshot = kernel.getSetupProgress({
@@ -5013,17 +5395,23 @@ test("ChipKernel can automatically retry a transient setup failure within the re
       workspaceId: "w181retry",
     });
     const settledStep = settled.steps.find((step) => step.setupStepId === targetStep.setupStepId);
-    assert.equal(settledStep?.status, "completed");
+    assert.equal(settledStep?.status, "pending");
     assert.equal(settledStep?.retryCount, 1);
-    assert.equal(settledStep?.lastTaskStatus, "completed");
+    assert.equal(settledStep?.lastTaskStatus, undefined);
     assert.equal(settledStep?.autoRetryEligible, false);
     assert.equal(settledStep?.autoRetryRemaining, 0);
     assert.equal(settledStep?.needsFounderAttention, false);
+    assert.match(String(settledStep?.lastTaskSummary || ""), /did not auto-install/i);
   } finally {
     if (previousLocalVendor === undefined) delete process.env.CHIPOS_LOCAL_VENDOR;
     else process.env.CHIPOS_LOCAL_VENDOR = previousLocalVendor;
     if (previousLocalSmall === undefined) delete process.env.CHIPOS_LOCAL_SMALL_MODEL;
     else process.env.CHIPOS_LOCAL_SMALL_MODEL = previousLocalSmall;
+    if (previousLocalStrong === undefined) delete process.env.CHIPOS_LOCAL_STRONG_MODEL;
+    else process.env.CHIPOS_LOCAL_STRONG_MODEL = previousLocalStrong;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    fs.rmSync(gitOnlyPath, { recursive: true, force: true });
   }
 });
 
@@ -5034,6 +5422,14 @@ test("ChipKernel does not automatically retry founder-blocking setup failures", 
     email: "founder@example.com",
     preferredLanguage: "en",
     password: "founder-secret",
+  });
+  kernel.upsertEngineConnection({
+    companyId: "c181retryblock",
+    installerFlavor: "codex",
+    kind: "codex",
+    authMode: "account_login",
+    status: "disconnected",
+    failureReason: "Primary engine is disconnected and founder action is required.",
   });
   const project = kernel.createProjectRoot({
     companyId: "c181retryblock",
@@ -5055,14 +5451,8 @@ test("ChipKernel does not automatically retry founder-blocking setup failures", 
   });
   const engineStep = first.steps.find((step) => step.kind === "confirm_primary_engine_health");
   assert.ok(engineStep);
-
-  kernel.updateSetupStep({
-    companyId: "c181retryblock",
-    workspaceId: "w181retryblock",
-    setupStepId: engineStep.setupStepId,
-    status: "failed",
-    errorSummary: "Primary engine is disconnected and founder action is required.",
-  });
+  assert.equal(first.plan.status, "failed");
+  assert.equal(engineStep.status, "failed");
 
   const cycle = await kernel.runAutomaticSetupCycle();
   assert.equal(cycle.dispatchedCount, 0);
@@ -5232,7 +5622,8 @@ test("ChipKernel can return a session-only bootstrap without channel history", a
     includeHistory: false,
   });
 
-  assert.equal(bootstrap.ready, true);
+  assert.equal(bootstrap.ready, false);
+  assert.equal(bootstrap.installReadiness.status, "awaiting_owner");
   assert.equal(bootstrap.channel?.channelId, activated.channel.channelId);
   assert.equal(bootstrap.project?.projectId, project.projectId);
   assert.equal(bootstrap.messages.length, 0);

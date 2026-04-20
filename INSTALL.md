@@ -17,6 +17,7 @@ First ask whether I want:
 3. a managed setup / operator handoff path because I still need help with the real server target.
 
 If I choose server deployment, first confirm that the current machine is the real supported server target. If the current machine is only a local laptop or desktop, stop and ask for the actual server SSH host or command, the server IP or domain plus login user, or confirmation that I want a different path instead.
+Once the real server target is confirmed, collect the current deterministic bootstrap inputs the installer actually uses: serverHost, rootPassword, ownerEmail, ownerPassword, preferredLanguage, installerFlavor, engineAuthMode, and engine credential if needed.
 If I choose local preview, explain clearly that ChipOS currently supports server-first deployment as the official non-technical install path, and that local preview on this machine does not replace the supported production path.
 If I choose managed setup / operator handoff, explain clearly that ChipOS still needs a supported server target for the official path, then ask for the minimum handoff details needed from the operator or internal team instead of pretending the founder should already know SSH and machine targeting.
 
@@ -58,6 +59,7 @@ When you paste the prompt, the coding agent must:
 
 - ask whether you want the supported server path, a local preview path, or managed setup / operator handoff
 - stop and ask for the real server target if the user chose server deployment but the current machine is only a local laptop or desktop
+- once the real server target is confirmed, collect the current deterministic bootstrap inputs before bootstrap starts
 - audit the real server before changing anything
 - read the official ChipOS repository first
 - follow the official deployment contract
@@ -79,6 +81,12 @@ If the user does not yet have the real server target or SSH details, the agent m
 - the official production path still needs a supported server target
 - the founder should not have to guess raw SSH and machine-targeting details alone
 - the correct next move is managed setup / operator handoff, not improvising on the wrong machine
+
+Current implementation truth for server bootstrap:
+
+- the public conversation can begin with SSH host or command, IP or domain, and login user
+- the deterministic bootstrap currently asks for serverHost, rootPassword, ownerEmail, ownerPassword, preferredLanguage, installerFlavor, and engineAuthMode
+- if those bootstrap inputs are not available yet, the honest path is managed setup / operator handoff
 
 ## Why This Is Governed
 

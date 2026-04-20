@@ -49,6 +49,7 @@ First ask whether I want:
 3. a managed setup / operator handoff path because I still need help with the real server target.
 
 If I choose server deployment, first confirm that the current machine is the real supported server target. If the current machine is only a local laptop or desktop, stop and ask for the actual server SSH host or command, the server IP or domain plus login user, or confirmation that I want a different path instead.
+Once the real server target is confirmed, collect the current deterministic bootstrap inputs the installer actually uses: serverHost, rootPassword, ownerEmail, ownerPassword, preferredLanguage, installerFlavor, engineAuthMode, and engine credential if needed.
 If I choose local preview, explain clearly that ChipOS currently supports server-first deployment as the official non-technical install path, and that local preview on this machine does not replace the supported production path.
 If I choose managed setup / operator handoff, explain clearly that ChipOS still needs a supported server target for the official path, then ask for the minimum handoff details needed from the operator or internal team instead of pretending the founder should already know SSH and machine targeting.
 
@@ -109,6 +110,12 @@ These are not the same thing as a supported first-time local install for non-tec
 If a coding agent is asked to install ChipOS locally today, it should say so clearly instead of pretending that the official founder install path already exists on laptops or desktops.
 
 If the user chooses server deployment but the coding agent only sees a local laptop or desktop, it should stop and ask for the real server target instead of acting as if the wrong machine is the production destination.
+
+Current implementation note:
+
+- the public prompt can still start by asking for the real server target in human terms
+- once the target is confirmed, the deterministic bootstrap currently expects root-password-based server bootstrap plus founder owner credentials
+- if those implementation inputs are not available yet, the honest next move is managed setup / operator handoff
 
 ## Start Here
 

@@ -384,6 +384,7 @@ export function buildOnboardingMessage(input: OnboardingMessageInput): string {
   const setupTitle = input.setup?.currentStepTitle;
   const setupEta = input.setup?.estimatedMinutesRemaining || 0;
   const setupPercent = input.setup?.percentComplete || 0;
+  const installReadinessSummary = input.setup?.installReadiness.summary || null;
   const setupGlyphNarrative = buildSetupGlyphNarrative(input.language, input.setup);
   const localExecutionSummary = buildLocalExecutionSummary({
     language: input.language,
@@ -415,6 +416,7 @@ export function buildOnboardingMessage(input: OnboardingMessageInput): string {
           : `Das Hintergrund-Setup ist zu ${setupPercent}% fertig${
               setupTitle ? ` und arbeitet gerade an ${setupTitle}` : ""
             }. Etwa ${setupEta} Minuten bleiben.`,
+      installReadinessSummary,
       setupGlyphNarrative,
       localExecutionSummary,
     ].join(" ");
@@ -443,6 +445,7 @@ export function buildOnboardingMessage(input: OnboardingMessageInput): string {
           : `Background setup da hoan thanh ${setupPercent}%${
               setupTitle ? ` va hien dang xu ly ${setupTitle}` : ""
             }. Con khoang ${setupEta} phut.`,
+      installReadinessSummary,
       setupGlyphNarrative,
       localExecutionSummary,
     ].join(" ");
@@ -470,6 +473,7 @@ export function buildOnboardingMessage(input: OnboardingMessageInput): string {
         : `Background setup is ${setupPercent}% complete${
             setupTitle ? ` and is currently working on ${setupTitle}` : ""
           }. About ${setupEta} minutes remain.`,
+    installReadinessSummary,
     setupGlyphNarrative,
     localExecutionSummary,
   ].join(" ");
@@ -687,8 +691,8 @@ export function buildLocalizedOnboardingAction(
 
   if (key === "connect_engine") {
     return {
-      title: "Connect engine",
-      detail: "Reconnect Codex or Claude so ChipOS does not stay in local fallback mode.",
+      title: "Choose compute path",
+      detail: "Choose how ChipOS should think and run: Codex CLI, Claude CLI, API key, local model later, or human guidance.",
     };
   }
   if (key === "finish_local_setup") {

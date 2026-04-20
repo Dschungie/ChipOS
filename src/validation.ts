@@ -554,7 +554,7 @@ export function parseEngineConnectionPayload(companyId: string, payload: unknown
 
 export function parseEngineVerificationPayload(companyId: string, payload: unknown) {
   const object = expectObject(payload, "Engine verification payload");
-  const authMode = optionalEnum(object.authMode, "authMode", ENGINE_AUTH_MODES) || "api_key";
+  const authMode = optionalEnum(object.authMode, "authMode", ENGINE_AUTH_MODES) || "account_login";
   const apiKey = optionalString(object.apiKey, "apiKey", 400);
   if (authMode === "api_key" && !apiKey) {
     throw new ValidationError(`apiKey is required when authMode is api_key.`);

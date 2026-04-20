@@ -163,6 +163,79 @@ test("buildOnboardingMessage includes protected base and company layer setup nar
       currentStepTitle: "Install strong local model",
       currentStage: "self_expansion",
       founderCanChat: true,
+      installReadiness: {
+        status: "fallback_usable",
+        title: "Fallback usable",
+        summary:
+          "ChipOS is usable from the founder workspace, but background setup is still finishing before the install is fully ready.",
+        ownerClaimed: true,
+        handoffReady: true,
+        canChat: true,
+        fullyReady: false,
+        missing: ["Install the local strong model.", "Resume the paused background setup plan."],
+        primaryEngine: {
+          installerFlavor: "codex",
+          kind: "codex",
+          authMode: "account_login",
+          connectionStatus: "connected",
+          verificationStatus: "connected",
+          summary: "Primary engine verified",
+          detail:
+            "ChipOS has verified the primary engine successfully. Once the remaining background setup finishes, this install can become fully ready.",
+          ownerAction:
+            "Keep the background setup moving until ChipOS transitions from fallback usable to fully ready.",
+          enginePathPrompt: "Choose how ChipOS should think and run.",
+          enginePathChoices: [],
+        },
+        transition: {
+          targetStatus: "fully_ready",
+          summary: "ChipOS is usable now, but the remaining background setup is still blocking fully ready.",
+          detail: "The primary engine is verified. The remaining work is to finish the background setup cleanly.",
+          blockers: ["Install the local strong model.", "Resume the paused background setup plan."],
+          nextAction: {
+            kind: "review_setup",
+            title: "Review setup",
+            detail: "Inspect the background setup plan and local model readiness.",
+          },
+        },
+        milestones: {
+          fallbackUsable: {
+            state: "completed",
+            title: "Fallback usable",
+            detail: "The founder workspace is already usable while ChipOS continues the rest of the install.",
+            nextAction: {
+              kind: "continue_chat",
+              title: "Continue chat",
+              detail: "Keep working from the founder workspace while setup continues in the background.",
+            },
+          },
+          engineConnected: {
+            state: "completed",
+            title: "Engine connected",
+            detail: "The primary engine is verified and can carry the non-fallback path.",
+          },
+          localRuntimeComplete: {
+            state: "blocked",
+            title: "Local runtime complete",
+            detail: "ChipOS can already use real local lanes, but the local install is not complete until both local fast and local strong are ready.",
+            nextAction: {
+              kind: "finish_local_setup",
+              title: "Finish local setup",
+              detail: "Review the local runtime and model path so prefer local can actually take over in this workspace.",
+            },
+          },
+          fullyReady: {
+            state: "blocked",
+            title: "Fully ready",
+            detail: "ChipOS is usable now, but the remaining background setup is still blocking fully ready.",
+            nextAction: {
+              kind: "review_setup",
+              title: "Review setup",
+              detail: "Inspect the background setup plan and local model readiness.",
+            },
+          },
+        },
+      },
       stageSummary: {
         bootstrapCoreTotal: 6,
         bootstrapCoreCompleted: 4,
@@ -218,5 +291,6 @@ test("buildOnboardingMessage includes protected base and company layer setup nar
 
   assert.match(message, /Protected base is active\./);
   assert.match(message, /Company layer is expanding\./);
+  assert.match(message, /usable from the founder workspace/i);
   assert.match(message, /Setup movement is paused at Install strong local model\./);
 });

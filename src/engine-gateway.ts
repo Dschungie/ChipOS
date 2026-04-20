@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import type {
   EngineVerificationResult,
   InstallerFlavor,
@@ -86,9 +86,46 @@ function gatewayCommandKey(installerFlavor: InstallerFlavor): string {
     : "CHIPOS_CODEX_ACCOUNT_GATEWAY_COMMAND";
 }
 
+function cliCommandName(installerFlavor: InstallerFlavor): string {
+  return installerFlavor === "claude" ? "claude" : "codex";
+}
+
+function commandExists(command: string, env: EnvSource): boolean {
+  const result = spawnSync("sh", ["-lc", `command -v ${command}`], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      ...env,
+    },
+    timeout: 1000,
+  });
+  return result.status === 0 && Boolean(String(result.stdout || "").trim());
+}
+
 function resolveGatewayCommand(installerFlavor: InstallerFlavor, env: EnvSource): string | null {
   const command = String(env[gatewayCommandKey(installerFlavor)] || "").trim();
   return command || null;
+}
+
+export interface EngineCliPathStatus {
+  installerFlavor: InstallerFlavor;
+  cliCommand: string;
+  cliDetected: boolean;
+  gatewayConfigured: boolean;
+}
+
+export function detectEngineCliPathStatus(
+  installerFlavor: InstallerFlavor,
+  envInput?: EnvSource
+): EngineCliPathStatus {
+  const env = envInput || process.env;
+  const cliCommand = cliCommandName(installerFlavor);
+  return {
+    installerFlavor,
+    cliCommand,
+    cliDetected: commandExists(cliCommand, env),
+    gatewayConfigured: Boolean(resolveGatewayCommand(installerFlavor, env)),
+  };
 }
 
 function parseTimeoutMs(installerFlavor: InstallerFlavor, env: EnvSource): number {

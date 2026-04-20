@@ -3,6 +3,8 @@ import type {
   EngineConnection,
   HumanLanguage,
   ProjectRoot,
+  SetupLocalModelProbeArtifact,
+  SetupLocalRuntimeProbeArtifact,
   SetupExecutionPlan,
   SetupExecutionMode,
   SetupLocalReadinessStatus,
@@ -194,16 +196,41 @@ export function buildDefaultSetupStepTemplates(language: HumanLanguage): SetupSt
   ];
 }
 
-function commandAvailable(command: string, args: string[] = ["--version"]): boolean {
+function commandEnvironment(env?: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    ...(env || {}),
+  };
+}
+
+function runCommand(command: string, args: string[], env?: Record<string, string | undefined>): {
+  ok: boolean;
+  stdout: string;
+} {
   try {
     const result = spawnSync(command, args, {
-      stdio: "ignore",
+      encoding: "utf8",
+      env: commandEnvironment(env),
       timeout: 1500,
     });
-    return result.status === 0;
+    return {
+      ok: result.status === 0,
+      stdout: typeof result.stdout === "string" ? result.stdout : "",
+    };
   } catch {
-    return false;
+    return {
+      ok: false,
+      stdout: "",
+    };
   }
+}
+
+function commandAvailable(
+  command: string,
+  args: string[] = ["--version"],
+  env?: Record<string, string | undefined>
+): boolean {
+  return runCommand(command, args, env).ok;
 }
 
 function hasConnectedLocalEngine(
@@ -243,11 +270,189 @@ function localModelStatus(input: {
   engines: EngineConnection[];
   kind: Extract<EngineConnection["kind"], "local_small" | "local_strong">;
   configured: boolean;
+  detectedInstalled: boolean;
+  providerPathReady: boolean;
 }): SetupLocalReadinessStatus {
   const engine = representativeLocalEngine(input.engines, input.kind);
-  if (engine) return engine.status;
-  if (input.configured) return "configured";
+  if (engine) {
+    if (engine.status === "connected" && !input.providerPathReady) {
+      return "configured";
+    }
+    return engine.status;
+  }
+  if (input.detectedInstalled && input.providerPathReady) return "connected";
+  if (input.configured || input.detectedInstalled) return "configured";
   return "missing";
+}
+
+function parseOllamaModelInventory(output: string): string[] {
+  return output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .filter((line) => !/^name\s+/i.test(line))
+    .map((line) => line.split(/\s+/)[0] || "")
+    .filter(Boolean);
+}
+
+function normalizedModelName(value: string | undefined): string {
+  return String(value || "").trim().toLowerCase();
+}
+
+function configuredLocalVendor(env: Record<string, string | undefined>): string {
+  return String(env.CHIPOS_LOCAL_VENDOR || "").trim().toLowerCase() || "ollama";
+}
+
+function configuredLocalModelName(
+  env: Record<string, string | undefined>,
+  kind: "local_small" | "local_strong"
+): string | undefined {
+  if (kind === "local_small") {
+    const model = String(env.CHIPOS_LOCAL_SMALL_MODEL || env.CHIPOS_LOCAL_MODEL || "").trim();
+    return model || undefined;
+  }
+  const model = String(env.CHIPOS_LOCAL_STRONG_MODEL || "").trim();
+  return model || undefined;
+}
+
+function localProviderPathReady(
+  env: Record<string, string | undefined>,
+  kind: "runtime" | "local_small" | "local_strong"
+): boolean {
+  const vendor = configuredLocalVendor(env);
+  if (vendor !== "ollama") return false;
+  const readyFlag = String(env.CHIPOS_LOCAL_PROVIDER_READY || "").trim() === "1";
+  const singleModelConfigured = Boolean(String(env.CHIPOS_LOCAL_MODEL || "").trim());
+  if (kind === "runtime") {
+    return readyFlag || singleModelConfigured;
+  }
+  if (kind === "local_small") {
+    return readyFlag || singleModelConfigured;
+  }
+  return readyFlag && Boolean(configuredLocalModelName(env, "local_strong"));
+}
+
+export function probeLocalRuntimeBringup(
+  envInput?: Record<string, string | undefined>
+): SetupLocalRuntimeProbeArtifact {
+  const env = envInput || process.env;
+  const vendor = configuredLocalVendor(env);
+  const configuredVendor = String(env.CHIPOS_LOCAL_VENDOR || "").trim() || undefined;
+  const configuredSmallModel = configuredLocalModelName(env, "local_small");
+  const configuredStrongModel = configuredLocalModelName(env, "local_strong");
+  const locallyConfigured = Boolean(configuredVendor || configuredSmallModel || configuredStrongModel);
+  const providerReady = localProviderPathReady(env, "runtime");
+
+  if (vendor !== "ollama") {
+    return {
+      vendor,
+      commandAvailable: false,
+      runtimeReachable: false,
+      runtimeStatus: locallyConfigured ? "configured" : "missing",
+      providerPathReady: false,
+      configuredVendor,
+      configuredSmallModel,
+      configuredStrongModel,
+      installedModels: [],
+      autoInstallAttempted: false,
+      detail: locallyConfigured
+        ? `ChipOS found a configured local vendor (${vendor}), but built-in bring-up currently supports only Ollama. No automatic install was attempted.`
+        : "No supported local runtime is configured yet.",
+    };
+  }
+
+  const commandPresent = commandAvailable("ollama", ["--version"], env);
+  const listResult = commandPresent ? runCommand("ollama", ["list"], env) : { ok: false, stdout: "" };
+  const installedModels = listResult.ok
+    ? parseOllamaModelInventory(listResult.stdout).map((entry) => normalizedModelName(entry))
+    : [];
+  const runtimeReachable = listResult.ok;
+  const runtimeStatus: SetupLocalReadinessStatus = runtimeReachable
+    ? providerReady
+      ? "connected"
+      : "configured"
+    : commandPresent || locallyConfigured
+      ? "configured"
+      : "missing";
+
+  let detail = "No supported local runtime is configured yet.";
+  if (runtimeReachable) {
+    detail = providerReady
+      ? installedModels.length
+        ? `Verified the Ollama runtime and found ${installedModels.length} installed local model${installedModels.length === 1 ? "" : "s"}.`
+        : "Verified the Ollama runtime. It is reachable, but no local models are installed yet."
+      : "Verified the Ollama runtime, but this ChipOS process is not configured to route through it yet. Restart through the local launcher or enable the local provider path. No auto-install was attempted.";
+  } else if (commandPresent) {
+    detail = "Ollama is installed, but the local runtime is not reachable yet. ChipOS did not auto-start it.";
+  } else if (locallyConfigured) {
+    detail = "ChipOS found local runtime configuration, but Ollama is not installed or not on PATH. ChipOS did not auto-install it.";
+  }
+
+  return {
+    vendor,
+    commandAvailable: commandPresent,
+    runtimeReachable,
+    runtimeStatus,
+    providerPathReady: providerReady,
+    configuredVendor,
+    configuredSmallModel,
+    configuredStrongModel,
+    installedModels,
+    autoInstallAttempted: false,
+    detail,
+  };
+}
+
+export function probeLocalModelBringup(input: {
+  env?: Record<string, string | undefined>;
+  kind: "local_small" | "local_strong";
+}): SetupLocalModelProbeArtifact {
+  const env = input.env || process.env;
+  const runtime = probeLocalRuntimeBringup(env);
+  const configuredModel = configuredLocalModelName(env, input.kind);
+  const normalizedConfiguredModel = normalizedModelName(configuredModel);
+  const providerPathReady = localProviderPathReady(env, input.kind);
+  const installed = Boolean(
+    normalizedConfiguredModel &&
+      runtime.runtimeReachable &&
+      runtime.installedModels.includes(normalizedConfiguredModel)
+  );
+  const modelStatus: SetupLocalReadinessStatus = installed && providerPathReady
+    ? "connected"
+    : runtime.runtimeReachable
+      ? configuredModel
+        ? "configured"
+        : "missing"
+      : runtime.runtimeStatus === "missing"
+        ? "missing"
+        : "configured";
+  const label = input.kind === "local_strong" ? "local strong" : "local fast";
+
+  let detail = `No ${label} model is configured yet.`;
+  if (!runtime.runtimeReachable) {
+    detail = "The local runtime is not reachable yet, so ChipOS cannot verify this model safely.";
+  } else if (!configuredModel) {
+    detail = `No ${label} model is configured. ChipOS did not auto-download a default model.`;
+  } else if (installed && providerPathReady) {
+    detail = `Verified the ${label} model "${configuredModel}" locally through Ollama.`;
+  } else if (installed) {
+    detail = `The configured ${label} model "${configuredModel}" is installed locally, but this ChipOS process is not configured to route to it yet. Restart through the local launcher or enable the local provider path. ChipOS did not auto-download it.`;
+  } else {
+    detail = `The configured ${label} model "${configuredModel}" is not installed locally. ChipOS did not auto-download it.`;
+  }
+
+  return {
+    kind: input.kind,
+    vendor: runtime.vendor,
+    configuredModel,
+    runtimeReachable: runtime.runtimeReachable,
+    modelStatus,
+    providerPathReady,
+    installed,
+    installedModels: runtime.installedModels,
+    autoInstallAttempted: false,
+    detail,
+  };
 }
 
 export interface SetupEnvironmentSnapshot {
@@ -269,10 +474,10 @@ export function detectSetupEnvironment(input: {
 }): SetupEnvironmentSnapshot {
   const env = input.env || process.env;
   const engines = input.engines || [];
-  const localSmallConnected = hasConnectedLocalEngine(engines, "local_small");
-  const localStrongConnected = hasConnectedLocalEngine(engines, "local_strong");
-  const gitAvailable = commandAvailable("git");
-  const ollamaAvailable = commandAvailable("ollama");
+  const gitAvailable = commandAvailable("git", ["--version"], env);
+  const runtimeProbe = probeLocalRuntimeBringup(env);
+  const smallProbe = probeLocalModelBringup({ env, kind: "local_small" });
+  const strongProbe = probeLocalModelBringup({ env, kind: "local_strong" });
   const localRuntimeConfigured = Boolean(
     String(env.CHIPOS_LOCAL_VENDOR || "").trim() ||
       String(env.CHIPOS_LOCAL_ID || "").trim() ||
@@ -282,27 +487,33 @@ export function detectSetupEnvironment(input: {
   );
   const localSmallConfigured = Boolean(String(env.CHIPOS_LOCAL_SMALL_MODEL || env.CHIPOS_LOCAL_MODEL || "").trim());
   const localStrongConfigured = Boolean(String(env.CHIPOS_LOCAL_STRONG_MODEL || "").trim());
+  const localSmallConnected = hasConnectedLocalEngine(engines, "local_small") && smallProbe.providerPathReady;
+  const localStrongConnected = hasConnectedLocalEngine(engines, "local_strong") && strongProbe.providerPathReady;
   const localRuntimeStatus: SetupLocalReadinessStatus =
     localSmallConnected || localStrongConnected
       ? "connected"
-      : localRuntimeConfigured || ollamaAvailable
-        ? "configured"
-        : "missing";
+      : runtimeProbe.runtimeStatus === "connected"
+        ? "connected"
+        : localRuntimeConfigured || runtimeProbe.commandAvailable || runtimeProbe.runtimeReachable
+          ? "configured"
+          : "missing";
   const localSmallModelStatus = localModelStatus({
     engines,
     kind: "local_small",
     configured: localSmallConfigured,
+    detectedInstalled: smallProbe.installed,
+    providerPathReady: smallProbe.providerPathReady,
   });
   const localStrongModelStatus = localModelStatus({
     engines,
     kind: "local_strong",
     configured: localStrongConfigured,
+    detectedInstalled: strongProbe.installed,
+    providerPathReady: strongProbe.providerPathReady,
   });
-  const localRuntimeAvailable = localRuntimeStatus !== "missing";
-  const localSmallModelReady =
-    localSmallModelStatus === "connected" || localSmallModelStatus === "configured";
-  const localStrongModelReady =
-    localStrongModelStatus === "connected" || localStrongModelStatus === "configured";
+  const localRuntimeAvailable = localRuntimeStatus === "connected";
+  const localSmallModelReady = localSmallModelStatus === "connected";
+  const localStrongModelReady = localStrongModelStatus === "connected";
 
   return {
     gitAvailable,
@@ -412,6 +623,9 @@ function appAndSkillForSetupStep(step: SetupStep): Pick<SetupExecutionPlan, "req
 
 function executionModeForSetupStep(step: SetupStep): SetupExecutionMode {
   if (
+    step.kind === "install_local_runtime" ||
+    step.kind === "install_local_small_model" ||
+    step.kind === "install_local_strong_model" ||
     step.kind === "scan_safe_project_roots" ||
     step.kind === "prepare_starter_skills" ||
     step.kind === "run_environment_health_checks"

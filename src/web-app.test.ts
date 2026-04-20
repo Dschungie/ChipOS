@@ -518,6 +518,7 @@ test("renderWebAppScript does not persist direct API keys in localStorage", () =
   assert.match(script, /shard\.lastTaskId \? 'Inspect task' : 'Review shard'/);
   assert.match(script, /passiveEngineAction\('View engine'\)/);
   assert.match(script, /passiveEngineAction\('Connect engine'\)/);
+  assert.match(script, /Choose how ChipOS should think and run/);
   assert.match(script, /passiveRecoveryAction\('View recovery'\)/);
   assert.match(script, /passiveRecoveryAction\('Review recovery'\)/);
   assert.match(script, /starterSkillPackageId: key,/);
@@ -706,6 +707,9 @@ test("renderWebAppScript does not persist direct API keys in localStorage", () =
   assert.match(script, /function setupStagePillClass\(stage\)/);
   assert.match(script, /function setupBoundaryLabel\(snapshot\)/);
   assert.match(script, /function renderSetupArtifacts\(step\)/);
+  assert.match(script, /artifacts\.primaryEngineProbe/);
+  assert.match(script, /primaryEngineLabel[\s\S]*probe:<\/strong>/);
+  assert.match(script, /copy\.milestonesLabel/);
   assert.match(script, /step\.lastTaskRelation/);
   assert.match(script, /step\.autoRetryEligible/);
   assert.match(script, /step\.autoRetryRemaining/);
@@ -717,6 +721,7 @@ test("renderWebAppScript does not persist direct API keys in localStorage", () =
   assert.match(script, /Founder action:/);
   assert.match(script, /Execution boundary:/);
   assert.match(script, /Local readiness:/);
+  assert.match(script, /copy\.installPathLabel/);
   assert.match(script, /Bootstrap core:/);
   assert.match(script, /Self expansion:/);
   assert.match(script, /Current stage:/);
@@ -776,7 +781,7 @@ test("renderWebAppScript does not persist direct API keys in localStorage", () =
   assert.match(script, /const verified = await requestJson\('\/companies\/' \+ encodeURIComponent\(state\.companyId\) \+ '\/engines\/verify'/);
   assert.match(script, /\/companies\/' \+\s*encodeURIComponent\(state\.companyId\)\s*\+\s*'\/policy'/);
   assert.match(script, /applyVerifiedPrimaryEngine\(verified && verified\.engine\);/);
-  assert.match(script, /await applySetupProgressSnapshot\(null, \{\s*refreshGuidanceToo: true\s*\}\);/);
+  assert.match(script, /applySetupProgressSnapshot\(null, \{\s*refreshGuidanceToo: true\s*\}\)/);
   assert.match(script, /await Promise\.all\(\[\s*refreshChannels\(\),\s*loadVisibleChannelHistory\(\),\s*applySetupProgressSnapshot\(null, \{\s*refreshGuidanceToo: true\s*\}\)\s*\]\);/);
   assert.match(script, /await applyActivatedProjectResult\(activated\);/);
   assert.match(script, /await applyActivatedProjectResult\(adopted\);/);
@@ -910,6 +915,23 @@ test("renderWebAppScript does not persist direct API keys in localStorage", () =
   assert.match(script, /The founder root channel for onboarding, planning, and work requests\./);
   assert.match(script, /An active founder workstream beneath General for focused work requests\./);
   assert.match(script, /History for recovery state/);
+  assert.match(script, /function readinessUiCopy\(language\)/);
+  assert.match(script, /installReadinessLabel: 'Install readiness'/);
+  assert.match(script, /installStateLabel: 'Install state'/);
+  assert.match(script, /primaryEngineLabel: 'Primary engine'/);
+  assert.match(script, /enginePathPromptLabel: 'Compute path'/);
+  assert.match(script, /enginePathChoicesLabel: 'Choices'/);
+  assert.match(script, /installPathLabel: 'Path to fully ready'/);
+  assert.match(script, /ownerActionLabel: 'Owner action'/);
+  assert.match(script, /milestonesLabel: 'Install milestones'/);
+  assert.match(script, /function renderInstallReadinessPrimaryEngine\(copy, installReadiness, options\)/);
+  assert.match(script, /enginePathChoices/);
+  assert.match(script, /function renderInstallReadinessTransition\(copy, installReadiness\)/);
+  assert.match(script, /function renderInstallReadinessMilestones\(copy, installReadiness, scope\)/);
+  assert.match(script, /data-install-primary-engine-action="session"/);
+  assert.match(script, /data-install-primary-engine-action="setup-summary"/);
+  assert.match(script, /data-install-milestone-action/);
+  assert.match(script, /error\.body = body;/);
   assert.match(script, /inputLabel\.textContent = 'What should ChipOS do next in ' \+ channelName \+ '\?';/);
   assert.match(script, /Connected to ChipOS ' \+ channelConnectionLabel \+ '\. Advanced API-key access will stay only in this browser session\./);
   assert.match(script, /setTaskStatus\('Task recorded\. Updating ' \+ channelStatusLabel \+ '\.\.\.', 'info'\);/);

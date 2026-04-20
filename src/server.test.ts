@@ -3,14 +3,102 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import http from "node:http";
 import net from "node:net";
+import { fileURLToPath } from "node:url";
+
+const TEST_FILE_PATH = fileURLToPath(import.meta.url);
+const REPO_ROOT = path.resolve(path.dirname(TEST_FILE_PATH), "..");
+const SERVER_ENTRY = path.join(REPO_ROOT, "src", "server.ts");
 
 interface StartedServer {
   baseUrl: string;
   stop: () => Promise<void>;
+}
+
+function createFakeOllamaPath(models: string[]): string {
+  const binDir = path.join(os.tmpdir(), `chipos-fake-ollama-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  mkdirSync(binDir, {
+    recursive: true,
+  });
+  const gitBinary = process.env.PATH?.split(path.delimiter)
+    .map((entry) => path.join(entry, "git"))
+    .find((candidate) => existsSync(candidate));
+  if (gitBinary) {
+    writeFileSync(path.join(binDir, "git"), `#!/bin/sh\nexec "${gitBinary}" "$@"\n`, { mode: 0o755 });
+  }
+  const ollamaPath = path.join(binDir, "ollama");
+  const lines = [
+    "#!/bin/sh",
+    "if [ \"$1\" = \"--version\" ]; then",
+    "  echo \"ollama version 0.6.0\"",
+    "  exit 0",
+    "fi",
+    "if [ \"$1\" = \"list\" ]; then",
+    "  echo \"NAME ID SIZE MODIFIED\"",
+  ];
+  for (const model of models) {
+    lines.push(`  echo \"${model} test-id 4 GB now\"`);
+  }
+  lines.push("  exit 0");
+  lines.push("fi");
+  lines.push("exit 1");
+  lines.push("");
+  writeFileSync(ollamaPath, lines.join("\n"), {
+    mode: 0o755,
+  });
+  return binDir;
+}
+
+function createGitOnlyPath(): string {
+  const binDir = path.join(os.tmpdir(), `chipos-git-only-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  mkdirSync(binDir, {
+    recursive: true,
+  });
+  const gitBinary = process.env.PATH?.split(path.delimiter)
+    .map((entry) => path.join(entry, "git"))
+    .find((candidate) => existsSync(candidate));
+  if (gitBinary) {
+    writeFileSync(path.join(binDir, "git"), `#!/bin/sh\nexec "${gitBinary}" "$@"\n`, { mode: 0o755 });
+  }
+  return binDir;
+}
+
+async function advanceSetupToStep(
+  baseUrl: string,
+  input: {
+    companyId: string;
+    workspaceId: string;
+    channelId: string;
+    targetKind: string;
+  }
+): Promise<{ status: number; body: unknown }> {
+  let setup = await jsonRequest(baseUrl, `/companies/${encodeURIComponent(input.companyId)}/setup?workspaceId=${encodeURIComponent(input.workspaceId)}`, {
+    apiKey: "test-bootstrap-key",
+  });
+  for (
+    let attempt = 0;
+    attempt < 10 &&
+    setup.status === 200 &&
+    ((setup.body as { nextExecution?: { kind?: string } | null }).nextExecution?.kind || null) !== input.targetKind;
+    attempt += 1
+  ) {
+    await jsonRequest(baseUrl, `/companies/${encodeURIComponent(input.companyId)}/setup/dispatch`, {
+      method: "POST",
+      apiKey: "test-bootstrap-key",
+      body: {
+        workspaceId: input.workspaceId,
+        channelId: input.channelId,
+        automatic: true,
+      },
+    });
+    setup = await jsonRequest(baseUrl, `/companies/${encodeURIComponent(input.companyId)}/setup?workspaceId=${encodeURIComponent(input.workspaceId)}`, {
+      apiKey: "test-bootstrap-key",
+    });
+  }
+  return setup;
 }
 
 async function waitForHealthy(baseUrl: string): Promise<void> {
@@ -66,9 +154,9 @@ async function startServer(envOverrides: Record<string, string> = {}): Promise<S
     path.join(os.tmpdir(), `chipos-server-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   const child = spawn(
     process.execPath,
-    ["--import", "tsx", path.join("/Users/dschung/Documents/Chip/01_projects/ChipOS/src", "server.ts")],
+    ["--import", "tsx", SERVER_ENTRY],
     {
-      cwd: "/Users/dschung/Documents/Chip/01_projects/ChipOS",
+      cwd: REPO_ROOT,
       env: {
         ...process.env,
         PORT: String(port),
@@ -601,6 +689,33 @@ test("server can verify a primary engine through the owner browser session", asy
     });
     assert.equal(owner.status, 200);
 
+    const project = await jsonRequest(server.baseUrl, "/companies/c56/projects", {
+      method: "POST",
+      apiKey: "test-bootstrap-key",
+      body: {
+        workspaceId: "w56",
+        label: "Company app",
+        rootPath: "/srv/company-app-engine-success",
+        source: "server_existing",
+        gitInitialized: true,
+      },
+    });
+    assert.equal(project.status, 201);
+    const projectId = String((project.body as { projectId: string }).projectId);
+
+    const activated = await jsonRequest(
+      server.baseUrl,
+      `/companies/c56/projects/${encodeURIComponent(projectId)}/activate`,
+      {
+        method: "POST",
+        apiKey: "test-bootstrap-key",
+        body: {
+          workspaceId: "w56",
+        },
+      }
+    );
+    assert.equal(activated.status, 200);
+
     const loginResponse = await fetch(`${server.baseUrl}/companies/c56/owner/login`, {
       method: "POST",
       headers: {
@@ -638,6 +753,29 @@ test("server can verify a primary engine through the owner browser session", asy
     assert.equal(verified.verification.vendor, "openai");
     assert.equal(verified.verification.output, "ENGINE_OK");
 
+    const setupResponse = await fetch(`${server.baseUrl}/companies/c56/setup?workspaceId=w56`, {
+      headers: {
+        cookie: sessionCookie,
+      },
+    });
+    assert.equal(setupResponse.status, 200);
+    const setup = (await setupResponse.json()) as {
+      plan: { status: string };
+      installReadiness: {
+        status: string;
+        transition: { nextAction?: { kind: string } };
+        milestones: {
+          engineConnected: { state: string };
+          localRuntimeComplete: { state: string };
+        };
+      };
+    };
+    assert.equal(setup.plan.status, "running");
+    assert.equal(setup.installReadiness.status, "engine_connected");
+    assert.equal(setup.installReadiness.transition.nextAction?.kind, "finish_local_setup");
+    assert.equal(setup.installReadiness.milestones.engineConnected.state, "completed");
+    assert.equal(setup.installReadiness.milestones.localRuntimeComplete.state, "blocked");
+
     const memoryResponse = await fetch(
       `${server.baseUrl}/memory/c56?domain=workflow&tag=engine&relationshipId=${encodeURIComponent(verified.engine.engineId)}`,
       {
@@ -652,6 +790,79 @@ test("server can verify a primary engine through the owner browser session", asy
     };
     assert.equal(memoryPage.nodes[0]?.title, "Primary engine connected for founder@openai");
     assert.equal(memoryPage.nodes[0]?.tags.includes("connected"), true);
+  } finally {
+    await server.stop();
+    if (verifyServer) {
+      await new Promise<void>((resolve) => verifyServer!.close(() => resolve()));
+    }
+  }
+});
+
+test("server returns the failed primary-engine record when verification fails", async () => {
+  const verifyPort = await getFreePort();
+  const verifyBaseUrl = `http://127.0.0.1:${verifyPort}/v1`;
+  let verifyServer: http.Server | null = null;
+  const server = await startServer({
+    CHIPOS_ENGINE_VERIFY_OPENAI_BASE_URL: verifyBaseUrl,
+  });
+  try {
+    verifyServer = http.createServer(async (req, res) => {
+      assert.equal(req.method, "POST");
+      assert.equal(req.url, "/v1/responses");
+      for await (const _chunk of req) {
+        // Drain request body.
+      }
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "Incorrect API key provided." } }));
+    });
+    await new Promise<void>((resolve) => verifyServer!.listen(verifyPort, "127.0.0.1", () => resolve()));
+
+    const owner = await jsonRequest(server.baseUrl, "/companies/c56f/owner", {
+      method: "PUT",
+      apiKey: "test-bootstrap-key",
+      body: {
+        email: "founder@example.com",
+        preferredLanguage: "en",
+        password: "founder-secret",
+      },
+    });
+    assert.equal(owner.status, 200);
+
+    const loginResponse = await fetch(`${server.baseUrl}/companies/c56f/owner/login`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        email: "founder@example.com",
+        password: "founder-secret",
+      }),
+    });
+    assert.equal(loginResponse.status, 200);
+    const sessionCookie = String(loginResponse.headers.get("set-cookie") || "").split(";")[0] || "";
+
+    const verifyResponse = await fetch(`${server.baseUrl}/companies/c56f/engines/verify`, {
+      method: "POST",
+      headers: {
+        cookie: sessionCookie,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        installerFlavor: "codex",
+        authMode: "api_key",
+        accountLabel: "founder@openai",
+        apiKey: "bad-openai-secret",
+      }),
+    });
+    assert.equal(verifyResponse.status, 400);
+    const failed = (await verifyResponse.json()) as {
+      error: string;
+      engine: { status: string; failureReason?: string; accountLabel?: string } | null;
+    };
+    assert.match(failed.error, /Incorrect API key provided\./);
+    assert.equal(failed.engine?.status, "disconnected");
+    assert.match(String(failed.engine?.failureReason || ""), /Incorrect API key provided\./);
+    assert.equal(failed.engine?.accountLabel, "founder@openai");
   } finally {
     await server.stop();
     if (verifyServer) {
@@ -2187,10 +2398,127 @@ test("server exposes and updates structured background setup progress for a work
   }
 });
 
-test("server can dispatch the next actionable setup step into a task", async () => {
+test("server surfaces failed primary-engine health directly in setup progress", async () => {
+  const server = await startServer();
+  try {
+    const owner = await jsonRequest(server.baseUrl, "/companies/c5sengine/owner", {
+      method: "PUT",
+      apiKey: "test-bootstrap-key",
+      body: {
+        email: "founder@example.com",
+        preferredLanguage: "en",
+        password: "founder-secret",
+      },
+    });
+    assert.equal(owner.status, 200);
+
+    const engine = await jsonRequest(server.baseUrl, "/companies/c5sengine/engines", {
+      method: "PUT",
+      apiKey: "test-bootstrap-key",
+      body: {
+        installerFlavor: "codex",
+        kind: "codex",
+        authMode: "account_login",
+        status: "disconnected",
+        failureReason: "Incorrect API key provided.",
+      },
+    });
+    assert.equal(engine.status, 200);
+
+    const createdProject = await jsonRequest(server.baseUrl, "/companies/c5sengine/projects", {
+      method: "POST",
+      apiKey: "test-bootstrap-key",
+      body: {
+        workspaceId: "w5sengine",
+        label: "Company app",
+        rootPath: "/srv/company-app-engine",
+        source: "server_existing",
+        gitInitialized: true,
+      },
+    });
+    assert.equal(createdProject.status, 201);
+    const projectId = String((createdProject.body as { projectId: string }).projectId);
+
+    const activated = await jsonRequest(
+      server.baseUrl,
+      `/companies/c5sengine/projects/${encodeURIComponent(projectId)}/activate`,
+      {
+        method: "POST",
+        apiKey: "test-bootstrap-key",
+        body: {
+          workspaceId: "w5sengine",
+        },
+      }
+    );
+    assert.equal(activated.status, 200);
+
+    const setup = await jsonRequest(server.baseUrl, "/companies/c5sengine/setup?workspaceId=w5sengine", {
+      apiKey: "test-bootstrap-key",
+    });
+    assert.equal(setup.status, 200);
+    const setupBody = setup.body as {
+      plan: { status: string };
+      installReadiness: {
+        missing: string[];
+        primaryEngine: {
+          verificationStatus: string;
+          detail: string;
+        };
+        transition: {
+          targetStatus: string;
+          nextAction?: { kind: string };
+        };
+        milestones: {
+          engineConnected: { state: string };
+          localRuntimeComplete: { state: string };
+        };
+      };
+      steps: Array<{
+        kind: string;
+        status: string;
+        readiness: string;
+        errorSummary?: string;
+        lastTaskSummary?: string;
+        recommendedAction?: { kind: string };
+        artifacts?: {
+          primaryEngineProbe?: {
+            verificationStatus: string;
+            detail: string;
+            nextAction?: { kind: string };
+          };
+        };
+      }>;
+    };
+    const primaryEngineStep = setupBody.steps.find((step) => step.kind === "confirm_primary_engine_health");
+    assert.equal(primaryEngineStep?.status, "failed");
+    assert.equal(primaryEngineStep?.readiness, "blocked");
+    assert.equal(primaryEngineStep?.errorSummary, "Incorrect API key provided.");
+    assert.equal(primaryEngineStep?.lastTaskSummary, "Incorrect API key provided.");
+    assert.equal(primaryEngineStep?.recommendedAction?.kind, "connect_engine");
+    assert.equal(primaryEngineStep?.artifacts?.primaryEngineProbe?.verificationStatus, "reconnect_required");
+    assert.equal(primaryEngineStep?.artifacts?.primaryEngineProbe?.detail, "Incorrect API key provided.");
+    assert.equal(primaryEngineStep?.artifacts?.primaryEngineProbe?.nextAction?.kind, "connect_engine");
+    assert.equal(setupBody.installReadiness.missing.some((entry) => /primary engine/i.test(entry)), true);
+    assert.equal(setupBody.installReadiness.primaryEngine.verificationStatus, "reconnect_required");
+    assert.equal(setupBody.installReadiness.primaryEngine.detail, "Incorrect API key provided.");
+    assert.equal(setupBody.installReadiness.transition.targetStatus, "fully_ready");
+    assert.equal(setupBody.installReadiness.transition.nextAction?.kind, "connect_engine");
+    assert.equal(setupBody.installReadiness.milestones.engineConnected.state, "blocked");
+    assert.equal(setupBody.installReadiness.milestones.localRuntimeComplete.state, "blocked");
+    assert.equal(setupBody.plan.status, "failed");
+  } finally {
+    await server.stop();
+  }
+});
+
+test("server can safely verify the local strong-model path through built-in bring-up logic", async () => {
+  const gitOnlyPath = createGitOnlyPath();
   const server = await startServer({
+    CHIPOS_LOCAL_PROVIDER_READY: "1",
     CHIPOS_LOCAL_VENDOR: "ollama",
     CHIPOS_LOCAL_SMALL_MODEL: "qwen3:8b",
+    CHIPOS_LOCAL_STRONG_MODEL: "qwen3:30b",
+    PATH: gitOnlyPath,
   });
   try {
     const owner = await jsonRequest(server.baseUrl, "/companies/c5sx/owner", {
@@ -2215,6 +2543,18 @@ test("server can dispatch the next actionable setup step into a task", async () 
       },
     });
     assert.equal(engine.status, 200);
+    const localFastEngine = await jsonRequest(server.baseUrl, "/companies/c5sx/engines", {
+      method: "PUT",
+      apiKey: "test-bootstrap-key",
+      body: {
+        installerFlavor: "codex",
+        kind: "local_small",
+        authMode: "account_login",
+        status: "connected",
+        accountLabel: "Local fast runtime",
+      },
+    });
+    assert.equal(localFastEngine.status, 200);
 
     const createdProject = await jsonRequest(server.baseUrl, "/companies/c5sx/projects", {
       method: "POST",
@@ -2244,8 +2584,11 @@ test("server can dispatch the next actionable setup step into a task", async () 
     assert.equal(activated.status, 200);
     const channelId = String((activated.body as { channel: { channelId: string } }).channel.channelId);
 
-    const setup = await jsonRequest(server.baseUrl, "/companies/c5sx/setup?workspaceId=w5sx", {
-      apiKey: "test-bootstrap-key",
+    const setup = await advanceSetupToStep(server.baseUrl, {
+      companyId: "c5sx",
+      workspaceId: "w5sx",
+      channelId,
+      targetKind: "install_local_strong_model",
     });
     assert.equal(setup.status, 200);
     const setupBody = setup.body as {
@@ -2264,42 +2607,55 @@ test("server can dispatch the next actionable setup step into a task", async () 
     });
     assert.equal(dispatched.status, 200);
     const dispatchedBody = dispatched.body as {
-      execution: { kind: string; requestedAppId: string; setupStepId: string };
-      task: { taskId: string; status: string; request: { channelId?: string; metadata?: { setupAutomaticDispatch?: boolean } } };
+      execution: { kind: string; executionMode: string; requestedAppId: string; setupStepId: string };
+      task: null;
       snapshot: {
         steps: Array<{
           setupStepId: string;
           status: string;
           lastTaskId?: string;
           lastTaskStatus?: string;
-          lastTaskRelation?: string;
-          recommendedAction?: { kind: string; taskId?: string };
+          lastTaskSummary?: string;
+          artifacts?: {
+            localModelProbe?: {
+              runtimeReachable: boolean;
+              installed: boolean;
+              configuredModel?: string;
+            };
+          };
         }>;
       };
     };
     assert.equal(dispatchedBody.execution.kind, "install_local_strong_model");
+    assert.equal(dispatchedBody.execution.executionMode, "builtin");
     assert.equal(dispatchedBody.execution.requestedAppId, "code");
-    assert.equal(dispatchedBody.task.request.channelId, channelId);
-    assert.equal(dispatchedBody.task.request.metadata?.setupAutomaticDispatch, true);
-    assert.equal(dispatchedBody.task.status, "completed");
+    assert.equal(dispatchedBody.task, null);
     assert.equal(
       dispatchedBody.snapshot.steps.some(
         (step) =>
           step.setupStepId === dispatchedBody.execution.setupStepId &&
-          step.status === "completed" &&
-          step.lastTaskId === dispatchedBody.task.taskId &&
-          step.lastTaskStatus === "completed" &&
-          step.lastTaskRelation === "history"
+          step.status === "pending" &&
+          step.lastTaskId === undefined &&
+          step.lastTaskStatus === undefined &&
+          /runtime is not reachable/i.test(String(step.lastTaskSummary || "")) &&
+          step.artifacts?.localModelProbe?.runtimeReachable === false &&
+          step.artifacts?.localModelProbe?.installed === false &&
+          step.artifacts?.localModelProbe?.configuredModel === "qwen3:30b"
       ),
       true
     );
   } finally {
     await server.stop();
+    rmSync(gitOnlyPath, {
+      recursive: true,
+      force: true,
+    });
   }
 });
 
 test("server can dispatch a built-in setup step without creating a task", async () => {
   const server = await startServer({
+    CHIPOS_LOCAL_PROVIDER_READY: "1",
     CHIPOS_LOCAL_VENDOR: "ollama",
     CHIPOS_LOCAL_SMALL_MODEL: "qwen3:8b",
     CHIPOS_LOCAL_STRONG_MODEL: "qwen3:30b",
@@ -2327,6 +2683,30 @@ test("server can dispatch a built-in setup step without creating a task", async 
       },
     });
     assert.equal(engine.status, 200);
+    const localFastEngine = await jsonRequest(server.baseUrl, "/companies/c5sbuiltin/engines", {
+      method: "PUT",
+      apiKey: "test-bootstrap-key",
+      body: {
+        installerFlavor: "codex",
+        kind: "local_small",
+        authMode: "account_login",
+        status: "connected",
+        accountLabel: "Local fast runtime",
+      },
+    });
+    assert.equal(localFastEngine.status, 200);
+    const localStrongEngine = await jsonRequest(server.baseUrl, "/companies/c5sbuiltin/engines", {
+      method: "PUT",
+      apiKey: "test-bootstrap-key",
+      body: {
+        installerFlavor: "codex",
+        kind: "local_strong",
+        authMode: "account_login",
+        status: "connected",
+        accountLabel: "Local strong runtime",
+      },
+    });
+    assert.equal(localStrongEngine.status, 200);
 
     const createdProject = await jsonRequest(server.baseUrl, "/companies/c5sbuiltin/projects", {
       method: "POST",
@@ -2415,11 +2795,14 @@ test("server can dispatch a built-in setup step without creating a task", async 
 });
 
 test("server setup runner automatically dispatches the next safe setup step", async () => {
+  const fakeOllamaPath = createFakeOllamaPath(["qwen3:8b", "qwen3:30b"]);
   const server = await startServer({
     CHIPOS_SETUP_RUNNER_INTERVAL_MS: "100",
     CHIPOS_SETUP_RUNNER_LIMIT: "1",
     CHIPOS_LOCAL_VENDOR: "ollama",
     CHIPOS_LOCAL_SMALL_MODEL: "qwen3:8b",
+    CHIPOS_LOCAL_STRONG_MODEL: "qwen3:30b",
+    PATH: `${fakeOllamaPath}:${process.env.PATH || ""}`,
   });
   try {
     const owner = await jsonRequest(server.baseUrl, "/companies/c5sauto/owner", {
@@ -2444,6 +2827,18 @@ test("server setup runner automatically dispatches the next safe setup step", as
       },
     });
     assert.equal(engine.status, 200);
+    const localFastEngine = await jsonRequest(server.baseUrl, "/companies/c5sauto/engines", {
+      method: "PUT",
+      apiKey: "test-bootstrap-key",
+      body: {
+        installerFlavor: "codex",
+        kind: "local_small",
+        authMode: "account_login",
+        status: "connected",
+        accountLabel: "Local fast runtime",
+      },
+    });
+    assert.equal(localFastEngine.status, 200);
 
     const createdProject = await jsonRequest(server.baseUrl, "/companies/c5sauto/projects", {
       method: "POST",
@@ -2471,7 +2866,6 @@ test("server setup runner automatically dispatches the next safe setup step", as
       }
     );
     assert.equal(activated.status, 200);
-    const channelId = String((activated.body as { channel: { channelId: string } }).channel.channelId);
 
     const exported = await jsonRequest(server.baseUrl, "/companies/c5sauto/export", {
       apiKey: "test-bootstrap-key",
@@ -2500,14 +2894,20 @@ test("server setup runner automatically dispatches the next safe setup step", as
           status: string;
           lastTaskId?: string;
           lastTaskStatus?: string;
+          lastTaskSummary?: string;
+          artifacts?: {
+            discoveredProjects?: Array<{ rootPath: string }>;
+          };
         }>;
       };
       return body.steps.some(
         (step) =>
-          step.kind === "install_local_strong_model" &&
+          step.kind === "scan_safe_project_roots" &&
           step.status === "completed" &&
-          step.lastTaskStatus === "completed" &&
-          Boolean(step.lastTaskId)
+          step.lastTaskId === undefined &&
+          step.lastTaskStatus === undefined &&
+          /Scanned the safe project roots/i.test(String(step.lastTaskSummary || "")) &&
+          Array.isArray(step.artifacts?.discoveredProjects)
       );
     });
 
@@ -2520,35 +2920,28 @@ test("server setup runner automatically dispatches the next safe setup step", as
         kind: string;
         lastTaskId?: string;
         lastTaskStatus?: string;
+        lastTaskSummary?: string;
+        artifacts?: {
+          discoveredProjects?: Array<{ rootPath: string }>;
+        };
       }>;
     };
-    const completedStep = settledBody.steps.find((step) => step.kind === "install_local_strong_model");
-    const completedTaskId = completedStep?.lastTaskId;
-    assert.ok(completedTaskId);
-    assert.equal(completedStep?.lastTaskStatus, "completed");
-
-    const task = await jsonRequest(server.baseUrl, `/tasks/${encodeURIComponent(completedTaskId)}`, {
-      apiKey: "test-bootstrap-key",
-    });
-    assert.equal(task.status, 200);
-    const taskBody = task.body as {
-      status: string;
-      request: {
-        channelId?: string;
-        metadata?: {
-          setupAutomaticDispatch?: boolean;
-        };
-      };
-    };
-    assert.equal(taskBody.status, "completed");
-    assert.equal(taskBody.request.channelId, channelId);
-    assert.equal(taskBody.request.metadata?.setupAutomaticDispatch, true);
+    const completedStep = settledBody.steps.find((step) => step.kind === "scan_safe_project_roots");
+    assert.equal(completedStep?.lastTaskId, undefined);
+    assert.equal(completedStep?.lastTaskStatus, undefined);
+    assert.match(String(completedStep?.lastTaskSummary || ""), /Scanned the safe project roots/i);
+    assert.equal(Array.isArray(completedStep?.artifacts?.discoveredProjects), true);
   } finally {
     await server.stop();
+    rmSync(fakeOllamaPath, {
+      recursive: true,
+      force: true,
+    });
   }
 });
 
 test("server setup runner automatically retries transient setup failures within budget", async () => {
+  const gitOnlyPath = createGitOnlyPath();
   const dataDir = path.join(
     os.tmpdir(),
     `chipos-server-test-retry-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -2560,6 +2953,8 @@ test("server setup runner automatically retries transient setup failures within 
     CHIPOS_SETUP_AUTO_RETRY_LIMIT: "2",
     CHIPOS_LOCAL_VENDOR: "ollama",
     CHIPOS_LOCAL_SMALL_MODEL: "qwen3:8b",
+    CHIPOS_LOCAL_STRONG_MODEL: "qwen3:30b",
+    PATH: gitOnlyPath,
   });
   try {
     const owner = await jsonRequest(server.baseUrl, "/companies/c5sretry/owner", {
@@ -2584,7 +2979,6 @@ test("server setup runner automatically retries transient setup failures within 
       },
     });
     assert.equal(engine.status, 200);
-
     const createdProject = await jsonRequest(server.baseUrl, "/companies/c5sretry/projects", {
       method: "POST",
       apiKey: "test-bootstrap-key",
@@ -2611,27 +3005,31 @@ test("server setup runner automatically retries transient setup failures within 
       }
     );
     assert.equal(activated.status, 200);
+    const channelId = String((activated.body as { channel: { channelId: string } }).channel.channelId);
 
-    const setup = await jsonRequest(server.baseUrl, "/companies/c5sretry/setup?workspaceId=w5sretry", {
-      apiKey: "test-bootstrap-key",
+    const setup = await advanceSetupToStep(server.baseUrl, {
+      companyId: "c5sretry",
+      workspaceId: "w5sretry",
+      channelId,
+      targetKind: "install_local_runtime",
     });
     assert.equal(setup.status, 200);
     const setupBody = setup.body as {
       steps: Array<{ setupStepId: string; kind: string }>;
     };
-    const strongModelStep = setupBody.steps.find((step) => step.kind === "install_local_strong_model");
-    assert.ok(strongModelStep);
+    const runtimeStep = setupBody.steps.find((step) => step.kind === "install_local_runtime");
+    assert.ok(runtimeStep);
 
     const failed = await jsonRequest(
       server.baseUrl,
-      `/companies/c5sretry/setup/steps/${encodeURIComponent(String(strongModelStep.setupStepId))}`,
+      `/companies/c5sretry/setup/steps/${encodeURIComponent(String(runtimeStep.setupStepId))}`,
       {
         method: "PUT",
         apiKey: "test-bootstrap-key",
         body: {
           workspaceId: "w5sretry",
           status: "failed",
-          errorSummary: "Runtime mirror timed out while downloading the local model.",
+          errorSummary: "Runtime mirror timed out while checking the local runtime.",
         },
       }
     );
@@ -2645,7 +3043,7 @@ test("server setup runner automatically retries transient setup failures within 
         needsFounderAttention?: boolean;
       }>;
     };
-    const failedStep = failedBody.steps.find((step) => step.setupStepId === String(strongModelStep.setupStepId));
+    const failedStep = failedBody.steps.find((step) => step.setupStepId === String(runtimeStep.setupStepId));
     assert.equal(failedBody.plan.status, "failed");
     assert.equal(failedStep?.autoRetryEligible, true);
     assert.equal(failedStep?.autoRetryRemaining, 2);
@@ -2659,6 +3057,8 @@ test("server setup runner automatically retries transient setup failures within 
       CHIPOS_SETUP_AUTO_RETRY_LIMIT: "2",
       CHIPOS_LOCAL_VENDOR: "ollama",
       CHIPOS_LOCAL_SMALL_MODEL: "qwen3:8b",
+      CHIPOS_LOCAL_STRONG_MODEL: "qwen3:30b",
+      PATH: gitOnlyPath,
     });
 
     await waitForCondition(async () => {
@@ -2672,19 +3072,32 @@ test("server setup runner automatically retries transient setup failures within 
           status: string;
           retryCount: number;
           lastTaskStatus?: string;
+          lastTaskSummary?: string;
+          artifacts?: {
+            localRuntimeProbe?: {
+              runtimeReachable: boolean;
+              installedModels: string[];
+            };
+          };
         }>;
       };
       return body.steps.some(
         (step) =>
-          step.kind === "install_local_strong_model" &&
-          step.status === "completed" &&
+          step.kind === "install_local_runtime" &&
+          step.status === "pending" &&
           step.retryCount === 1 &&
-          step.lastTaskStatus === "completed"
+          step.lastTaskStatus === undefined &&
+          /did not auto-install/i.test(String(step.lastTaskSummary || "")) &&
+          step.artifacts?.localRuntimeProbe?.runtimeReachable === false
       );
     }, 8_000);
   } finally {
     await server.stop();
     rmSync(dataDir, {
+      recursive: true,
+      force: true,
+    });
+    rmSync(gitOnlyPath, {
       recursive: true,
       force: true,
     });
@@ -3055,6 +3468,16 @@ test("server exposes a unified chat bootstrap for the active General channel", a
     const body = bootstrap.body as {
       ready: boolean;
       operatingMode: string;
+      installReadiness: {
+        status: string;
+        fullyReady: boolean;
+        primaryEngine: { verificationStatus: string };
+        transition: { targetStatus: string; nextAction?: { kind: string } };
+        milestones: {
+          engineConnected: { state: string };
+          localRuntimeComplete: { state: string };
+        };
+      };
       channel: { boundProjectId: string } | null;
       project: { projectId: string; label: string } | null;
       engines: Array<{ kind: string; status: string }>;
@@ -3066,6 +3489,13 @@ test("server exposes a unified chat bootstrap for the active General channel", a
     };
     assert.equal(body.ready, true);
     assert.equal(body.operatingMode, "local_fallback");
+    assert.equal(body.installReadiness.status, "fallback_usable");
+    assert.equal(body.installReadiness.fullyReady, false);
+    assert.equal(body.installReadiness.primaryEngine.verificationStatus, "reconnect_required");
+    assert.equal(body.installReadiness.transition.targetStatus, "fully_ready");
+    assert.equal(body.installReadiness.transition.nextAction?.kind, "connect_engine");
+    assert.equal(body.installReadiness.milestones.engineConnected.state, "blocked");
+    assert.equal(body.installReadiness.milestones.localRuntimeComplete.state, "blocked");
     assert.equal(body.channel?.boundProjectId, projectId);
     assert.equal(body.project?.projectId, projectId);
     assert.equal(body.engines.some((entry) => entry.kind === "local_small" && entry.status === "connected"), true);
@@ -3084,17 +3514,18 @@ test("server exposes a unified chat bootstrap for the active General channel", a
     });
     assert.equal(guidance.status, 200);
     const guidanceBody = guidance.body as {
-      setup: { status: string } | null;
+      setup: { status: string; installReadiness: { status: string } } | null;
       hasMoreDiscoveredProjects: boolean;
       warnings: string[];
       suggestedPrompts: string[];
       nextActions: Array<{ kind: string }>;
     };
-    assert.equal(guidanceBody.setup?.status, "running");
+    assert.equal(guidanceBody.setup?.status, "failed");
+    assert.equal(guidanceBody.setup?.installReadiness.status, "fallback_usable");
     assert.equal(guidanceBody.hasMoreDiscoveredProjects, false);
     assert.equal(guidanceBody.warnings.some((entry) => /local fallback/i.test(entry)), true);
     assert.equal(guidanceBody.suggestedPrompts.some((entry) => /background setup|buoc background/i.test(entry)), true);
-    assert.equal(guidanceBody.nextActions.some((entry) => entry.kind === "review_setup"), true);
+    assert.equal(guidanceBody.nextActions.some((entry) => entry.kind === "review_setup"), false);
     assert.equal(guidanceBody.suggestedPrompts.some((entry) => entry.includes("Company app")), true);
     assert.equal(guidanceBody.nextActions.some((entry) => entry.kind === "continue_chat"), true);
 
@@ -3172,6 +3603,7 @@ test("server can return a session-only bootstrap without channel history", async
     assert.equal(bootstrap.status, 200);
     const body = bootstrap.body as {
       ready: boolean;
+      installReadiness: { status: string };
       channel: { channelId: string } | null;
       project: { projectId: string } | null;
       messages: Array<{ role: string }>;
@@ -3179,13 +3611,61 @@ test("server can return a session-only bootstrap without channel history", async
       recentTasks: Array<{ taskId: string }>;
       hasOlderTasks: boolean;
     };
-    assert.equal(body.ready, true);
+    assert.equal(body.ready, false);
+    assert.equal(body.installReadiness.status, "awaiting_owner");
     assert.equal(body.channel?.channelId, channelId);
     assert.equal(body.project?.projectId, projectId);
     assert.equal(body.messages.length, 0);
     assert.equal(body.hasOlderMessages, false);
     assert.equal(body.recentTasks.length, 0);
     assert.equal(body.hasOlderTasks, false);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("server keeps bootstrap ready false when the session project is not channel-bound", async () => {
+  const server = await startServer();
+  try {
+    const project = await jsonRequest(server.baseUrl, "/companies/c62u/projects", {
+      method: "POST",
+      apiKey: "test-bootstrap-key",
+      body: {
+        workspaceId: "w62u",
+        label: "Loose app",
+        rootPath: "/srv/loose-app",
+        source: "server_existing",
+        gitInitialized: true,
+      },
+    });
+    assert.equal(project.status, 201);
+    const projectId = String((project.body as { projectId: string }).projectId);
+    const owner = await jsonRequest(server.baseUrl, "/companies/c62u/owner", {
+      method: "PUT",
+      apiKey: "test-bootstrap-key",
+      body: {
+        email: "founder@example.com",
+        preferredLanguage: "en",
+        password: "founder-secret",
+      },
+    });
+    assert.equal(owner.status, 200);
+
+    const bootstrap = await jsonRequest(server.baseUrl, "/companies/c62u/chat/bootstrap?workspaceId=w62u", {
+      apiKey: "test-bootstrap-key",
+    });
+    assert.equal(bootstrap.status, 200);
+    const body = bootstrap.body as {
+      ready: boolean;
+      installReadiness: { status: string; handoffReady: boolean };
+      channel: { channelId: string } | null;
+      project: { projectId: string } | null;
+    };
+    assert.equal(body.channel, null);
+    assert.equal(body.project?.projectId, projectId);
+    assert.equal(body.installReadiness.status, "bootstrap_incomplete");
+    assert.equal(body.installReadiness.handoffReady, false);
+    assert.equal(body.ready, false);
   } finally {
     await server.stop();
   }

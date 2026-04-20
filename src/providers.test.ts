@@ -251,6 +251,49 @@ Respond with a concise operational answer suitable for an enterprise workflow.`,
   ]);
 });
 
+test("ProviderRegistry can derive real local fast and strong providers from builtin local runtime env", () => {
+  const registry = new ProviderRegistry({
+    env: {
+      CHIPOS_ALLOW_MOCK_PROVIDERS: "0",
+      CHIPOS_LOCAL_PROVIDER_READY: "1",
+      CHIPOS_LOCAL_VENDOR: "ollama",
+      CHIPOS_LOCAL_SMALL_MODEL: "qwen3:8b",
+      CHIPOS_LOCAL_STRONG_MODEL: "qwen3:30b",
+      CHIPOS_LOCAL_REGION: "device",
+    },
+  });
+
+  const fast = registry.resolve(
+    baseRequest({
+      lane: "local_fast",
+      policyDecision: {
+        providerClass: "local",
+        providerRegion: "device",
+        enforcedBy: "installed_local_model_preferred",
+        requiresHumanReview: false,
+        reasonCode: "installed_local_model_preferred",
+      },
+      approvedCloudVendors: [],
+    })
+  );
+  const strong = registry.resolve(
+    baseRequest({
+      lane: "local_model",
+      policyDecision: {
+        providerClass: "local",
+        providerRegion: "device",
+        enforcedBy: "installed_local_model_preferred",
+        requiresHumanReview: false,
+        reasonCode: "installed_local_model_preferred",
+      },
+      approvedCloudVendors: [],
+    })
+  );
+
+  assert.equal(fast.id, "ollama-local-fast");
+  assert.equal(strong.id, "ollama-local-strong");
+});
+
 test("ProviderRegistry lets the default local provider serve workflow_tool lanes", () => {
   const registry = new ProviderRegistry({
     env: {

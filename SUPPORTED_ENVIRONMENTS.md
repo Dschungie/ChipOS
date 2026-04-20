@@ -48,6 +48,11 @@ ChipOS currently assumes this baseline:
 - SSH key auth is preferred
 - password SSH is fallback only
 
+Current bootstrap implementation note:
+
+- the deterministic SSH bootstrap transport still depends on password-based root SSH on the installer machine today
+- if the environment only has non-root login-user access or SSH key access without the current bootstrap requirements, that is an install blocker to surface rather than hide
+
 ## Not Supported Initially
 
 - Windows servers

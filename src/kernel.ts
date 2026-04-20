@@ -34,12 +34,14 @@ import type {
   ProjectRoot,
   ProjectDiscoveryCandidate,
   RecoveryState,
+  InstallReadiness,
   SetupGuidanceSummary,
   SetupDispatchResult,
   SetupExecutionPlan,
   SetupHealthCheckArtifact,
   SetupPlan,
   SetupProgressSnapshot,
+  SetupPrimaryEngineProbeArtifact,
   SetupStep,
   SetupStepArtifacts,
   SetupStepStatus,
@@ -76,6 +78,7 @@ import { AuthStore, hashPassword, verifyPassword } from "./auth.js";
 import { EngineAuthStateFileStore, EngineAuthStateStore } from "./engine-auth-state.js";
 import {
   buildManagedAccountLoginProvider,
+  detectEngineCliPathStatus,
   type EngineGatewayRunner,
   verifyAccountLoginEngineConnection,
 } from "./engine-gateway.js";
@@ -97,7 +100,14 @@ import { ProviderRegistry, buildManagedEngineProvider, verifyPrimaryEngineCreden
 import { discoverProjects } from "./project-discovery.js";
 import { RevisionWorkspaceManager } from "./revision-workspace.js";
 import { Runtime } from "./runtime.js";
-import { buildDefaultSetupStepTemplates, buildSetupExecutionPlan, detectSetupEnvironment } from "./setup.js";
+import {
+  buildDefaultSetupStepTemplates,
+  buildSetupExecutionPlan,
+  detectSetupEnvironment,
+  probeLocalModelBringup,
+  probeLocalRuntimeBringup,
+  type SetupEnvironmentSnapshot,
+} from "./setup.js";
 import { KernelStateStore } from "./storage.js";
 import { importOpenClawSkill as importOpenClawSkillPackage } from "./openclaw-skill-importer.js";
 import { resolveCapabilityEngine } from "./decision-engine.js";
@@ -141,6 +151,1130 @@ function effectiveOperatingMode(engine: EngineConnection | null): OperatingMode 
   return engine.status === "connected" ? "primary_engine" : "local_fallback";
 }
 
+function dedupeList(values: string[]): string[] {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
+type InstallRequirementKey =
+  | "owner_claim"
+  | "bound_project"
+  | "recovery_review"
+  | "primary_engine"
+  | "local_runtime"
+  | "local_small_model"
+  | "local_strong_model"
+  | "setup_failed"
+  | "setup_paused"
+  | "setup_remaining";
+
+function localizeInstallRequirement(
+  language: OwnerProfile["preferredLanguage"],
+  key: InstallRequirementKey
+): string {
+  if (language === "de") {
+    if (key === "owner_claim") return "Schliesse den Owner-Claim und die Anmeldung ab.";
+    if (key === "bound_project") return "Binde den Founder-Workspace an ein aktives Projekt.";
+    if (key === "recovery_review") return "Pruefe zuerst den Recovery-Zustand, bevor weitere Live-Aenderungen weiterlaufen.";
+    if (key === "primary_engine") return "Verbinde und pruefe eine primaere Engine.";
+    if (key === "local_runtime") return "Installiere die lokale Runtime.";
+    if (key === "local_small_model") return "Installiere das lokale Fast-Modell.";
+    if (key === "local_strong_model") return "Installiere das lokale Strong-Modell.";
+    if (key === "setup_failed") return "Behebe den fehlgeschlagenen Hintergrund-Setup-Schritt.";
+    if (key === "setup_paused") return "Setze den pausierten Hintergrund-Setup-Plan fort.";
+    return "Schliesse die verbleibenden Hintergrund-Setup-Schritte ab.";
+  }
+  if (language === "vi") {
+    if (key === "owner_claim") return "Hoan tat owner claim va quy trinh dang nhap.";
+    if (key === "bound_project") return "Gan founder workspace vao project dang duoc su dung.";
+    if (key === "recovery_review") return "Xem lai recovery truoc khi tiep tuc cac thay doi live.";
+    if (key === "primary_engine") return "Ket noi va xac minh mot primary engine.";
+    if (key === "local_runtime") return "Cai dat local runtime.";
+    if (key === "local_small_model") return "Cai dat local fast model.";
+    if (key === "local_strong_model") return "Cai dat local strong model.";
+    if (key === "setup_failed") return "Khac phuc buoc background setup bi loi.";
+    if (key === "setup_paused") return "Tiep tuc background setup dang tam dung.";
+    return "Hoan tat cac buoc background setup con lai.";
+  }
+  if (key === "owner_claim") return "Complete the owner claim and sign-in flow.";
+  if (key === "bound_project") return "Bind the founder workspace to the active session project.";
+  if (key === "recovery_review") return "Review recovery before more live changes continue.";
+  if (key === "primary_engine") return "Connect and verify a primary engine.";
+  if (key === "local_runtime") return "Install the local runtime.";
+  if (key === "local_small_model") return "Install the local fast model.";
+  if (key === "local_strong_model") return "Install the local strong model.";
+  if (key === "setup_failed") return "Resolve the failed background setup step.";
+  if (key === "setup_paused") return "Resume the paused background setup plan.";
+  return "Finish the remaining background setup steps.";
+}
+
+function localizeInstallReadinessState(input: {
+  language: OwnerProfile["preferredLanguage"];
+  status: InstallReadiness["status"];
+  primaryEngineReady: boolean;
+}): Pick<InstallReadiness, "title" | "summary"> {
+  const { language, status, primaryEngineReady } = input;
+  if (language === "de") {
+    if (status === "recovery_blocked") {
+      return {
+        title: "Recovery-Pruefung noetig",
+        summary:
+          "ChipOS ist erreichbar, aber der Recovery-Zustand muss zuerst geprueft werden, bevor diese Installation als gesund gelten kann.",
+      };
+    }
+    if (status === "awaiting_owner") {
+      return {
+        title: "Owner-Handoff ausstehend",
+        summary:
+          "ChipOS laeuft, aber der Owner-Claim und die Anmeldung muessen noch abgeschlossen werden.",
+      };
+    }
+    if (status === "bootstrap_incomplete") {
+      return {
+        title: "Bootstrap unvollstaendig",
+        summary:
+          "ChipOS ist live, aber der Founder-Workspace ist noch nicht wirklich an das aktive Sitzungsprojekt gebunden.",
+      };
+    }
+    if (status === "engine_connected") {
+      return {
+        title: "Engine verbunden",
+        summary:
+          "ChipOS hat jetzt eine verifizierte primaere Engine, aber der echte lokale Runtime- und Modellpfad ist noch nicht komplett.",
+      };
+    }
+    if (status === "local_runtime_complete") {
+      return {
+        title: "Lokale Runtime komplett",
+        summary:
+          "ChipOS hat jetzt eine verifizierte primaere Engine und einen echten lokalen Runtime-Pfad, aber das restliche Hintergrund-Setup muss noch sauber abschliessen.",
+      };
+    }
+    if (status === "fully_ready") {
+      return {
+        title: "Voll bereit",
+        summary:
+          "ChipOS hat Owner-Zugriff, einen gebundenen Founder-Workspace, eine verifizierte primaere Engine und abgeschlossenes Hintergrund-Setup.",
+      };
+    }
+    return {
+      title: "Fallback nutzbar",
+      summary: primaryEngineReady
+        ? "ChipOS ist im Founder-Workspace nutzbar, aber das Hintergrund-Setup laeuft noch weiter, bevor die Installation voll bereit ist."
+        : "ChipOS ist im Founder-Workspace nutzbar, laeuft aber noch im Fallback, bis primaere Engine und Hintergrund-Setup vollstaendig sind.",
+    };
+  }
+  if (language === "vi") {
+    if (status === "recovery_blocked") {
+      return {
+        title: "Can xem recovery",
+        summary:
+          "ChipOS da co the truy cap, nhung trang thai recovery can duoc xem lai truoc khi coi cai dat nay la on dinh.",
+      };
+    }
+    if (status === "awaiting_owner") {
+      return {
+        title: "Dang cho owner handoff",
+        summary:
+          "ChipOS dang chay, nhung owner claim va dang nhap van chua hoan tat.",
+      };
+    }
+    if (status === "bootstrap_incomplete") {
+      return {
+        title: "Bootstrap chua xong",
+        summary:
+          "ChipOS da live, nhung founder workspace van chua duoc gan dung vao project cua phien hien tai.",
+      };
+    }
+    if (status === "engine_connected") {
+      return {
+        title: "Engine da ket noi",
+        summary:
+          "ChipOS da xac minh xong primary engine, nhung duong local runtime va model that van chua hoan tat.",
+      };
+    }
+    if (status === "local_runtime_complete") {
+      return {
+        title: "Local runtime hoan tat",
+        summary:
+          "ChipOS da co primary engine da xac minh va duong local that, nhung background setup con lai van can hoan tat sach se.",
+      };
+    }
+    if (status === "fully_ready") {
+      return {
+        title: "Da san sang day du",
+        summary:
+          "ChipOS da co owner access, founder workspace da duoc gan dung, primary engine da duoc xac minh, va background setup da hoan tat.",
+      };
+    }
+    return {
+      title: "Fallback co the dung",
+      summary: primaryEngineReady
+        ? "ChipOS co the dung trong founder workspace, nhung background setup van dang hoan tat truoc khi cai dat thuc su san sang."
+        : "ChipOS co the dung trong founder workspace, nhung van dang o fallback cho den khi primary engine va background setup hoan tat.",
+    };
+  }
+  if (status === "recovery_blocked") {
+    return {
+      title: "Recovery review required",
+      summary: "ChipOS can be reached, but recovery must be reviewed before this install can be treated as healthy.",
+    };
+  }
+  if (status === "awaiting_owner") {
+    return {
+      title: "Awaiting owner handoff",
+      summary: "ChipOS is running, but the owner claim and sign-in flow still need to be completed.",
+    };
+  }
+  if (status === "bootstrap_incomplete") {
+    return {
+      title: "Bootstrap incomplete",
+      summary: "ChipOS is live, but the founder workspace is not actually bound to the active session project yet.",
+    };
+  }
+  if (status === "engine_connected") {
+    return {
+      title: "Engine connected",
+      summary: "ChipOS now has a verified primary engine, but the real local runtime and model path is not complete yet.",
+    };
+  }
+  if (status === "local_runtime_complete") {
+    return {
+      title: "Local runtime complete",
+      summary: "ChipOS now has a verified primary engine and a real local runtime path, but the remaining background setup still has to finish cleanly.",
+    };
+  }
+  if (status === "fully_ready") {
+    return {
+      title: "Fully ready",
+      summary: "ChipOS has owner access, a bound founder workspace, a verified primary engine, and completed background setup.",
+    };
+  }
+  return {
+    title: "Fallback usable",
+    summary: primaryEngineReady
+      ? "ChipOS is usable from the founder workspace, but background setup is still finishing before the install is fully ready."
+      : "ChipOS is usable from the founder workspace, but it is still running in fallback mode until the primary engine and background setup are complete.",
+  };
+}
+
+function buildEnginePathChoices(input: {
+  language: OwnerProfile["preferredLanguage"];
+  primaryEngine: EngineConnection | null;
+  verificationStatus: SetupPrimaryEngineProbeArtifact["verificationStatus"];
+  action?: SetupPrimaryEngineProbeArtifact["nextAction"];
+}): SetupPrimaryEngineProbeArtifact["enginePathChoices"] {
+  const { language, primaryEngine, verificationStatus, action } = input;
+  const codex = detectEngineCliPathStatus("codex");
+  const claude = detectEngineCliPathStatus("claude");
+  const connectedFlavor = primaryEngine?.status === "connected" ? primaryEngine.installerFlavor : null;
+  const connectedAuthMode = primaryEngine?.status === "connected" ? primaryEngine.authMode : null;
+  const chooseTitle =
+    language === "de"
+      ? "Waehle, wie ChipOS denken und laufen soll"
+      : language === "vi"
+        ? "Chon cach ChipOS suy nghi va chay"
+        : "Choose how ChipOS should think and run";
+  const accountGatewayDetail = (label: string, detected: boolean, configured: boolean) => {
+    if (configured) {
+      return `${label} account gateway is configured. ChipOS can verify this path without asking for a raw API key.`;
+    }
+    if (detected) {
+      return `${label} CLI is on PATH, but ChipOS still needs a safe account gateway adapter before this path can be verified.`;
+    }
+    return `${label} CLI is not detected on PATH yet. Install or expose the CLI, then configure the safe account gateway adapter.`;
+  };
+  const choices: SetupPrimaryEngineProbeArtifact["enginePathChoices"] = [
+    {
+      pathId: "codex_cli",
+      title: "Use Codex CLI",
+      detail:
+        accountGatewayDetail("Codex", codex.cliDetected, codex.gatewayConfigured) +
+        (!codex.gatewayConfigured && !codex.cliDetected
+          ? ` ${chooseTitle} remains the next owner decision before fully_ready.`
+          : ""),
+      status:
+        connectedFlavor === "codex" && connectedAuthMode === "account_login"
+          ? "verified"
+          : codex.gatewayConfigured
+            ? "available"
+            : "needs_setup",
+      installerFlavor: "codex",
+      authMode: "account_login",
+      commandDetected: codex.cliDetected,
+      gatewayConfigured: codex.gatewayConfigured,
+      recommended: codex.gatewayConfigured || codex.cliDetected || !primaryEngine,
+      nextAction: action,
+    },
+    {
+      pathId: "claude_cli",
+      title: "Use Claude CLI",
+      detail: accountGatewayDetail("Claude", claude.cliDetected, claude.gatewayConfigured),
+      status:
+        connectedFlavor === "claude" && connectedAuthMode === "account_login"
+          ? "verified"
+          : claude.gatewayConfigured
+            ? "available"
+            : "needs_setup",
+      installerFlavor: "claude",
+      authMode: "account_login",
+      commandDetected: claude.cliDetected,
+      gatewayConfigured: claude.gatewayConfigured,
+      recommended: !codex.gatewayConfigured && !codex.cliDetected && (claude.gatewayConfigured || claude.cliDetected),
+      nextAction: action,
+    },
+    {
+      pathId: "api_key",
+      title: "Connect API key",
+      detail: "Advanced path: verify Codex/OpenAI or Claude/Anthropic with a secret entered through the safe config or session-only form.",
+      status: connectedAuthMode === "api_key" && verificationStatus === "connected" ? "verified" : "advanced",
+      installerFlavor: primaryEngine?.installerFlavor || "codex",
+      authMode: "api_key",
+      recommended: false,
+      nextAction: action,
+    },
+    {
+      pathId: "local_model_later",
+      title: "Use local model later",
+      detail: "Keep the founder workspace usable in fallback while you defer primary-engine setup and local model installation.",
+      status: "deferred",
+      recommended: false,
+    },
+    {
+      pathId: "human_guidance",
+      title: "Get guidance",
+      detail: "Branch into a managed or human-guided setup path instead of forcing an API key or unsafe local guess.",
+      status: "guidance",
+      recommended: false,
+    },
+  ];
+  return choices;
+}
+
+function localizedEnginePathPrompt(language: OwnerProfile["preferredLanguage"]): string {
+  if (language === "de") return "Waehle, wie ChipOS denken und laufen soll.";
+  if (language === "vi") return "Chon cach ChipOS suy nghi va chay.";
+  return "Choose how ChipOS should think and run.";
+}
+
+function buildPrimaryEngineProbeArtifact(input: {
+  language: OwnerProfile["preferredLanguage"];
+  primaryEngine: EngineConnection | null;
+}): SetupPrimaryEngineProbeArtifact {
+  const { language, primaryEngine } = input;
+  const installerFlavor = primaryEngine?.installerFlavor || "codex";
+  const kind = primaryEngine?.kind === "claude_code" ? "claude_code" : "codex";
+  const authMode = primaryEngine?.authMode || "account_login";
+  const connectionStatus = primaryEngine?.status || "missing";
+  const verificationStatus =
+    connectionStatus === "connected"
+      ? "connected"
+      : connectionStatus === "installing"
+        ? "installing"
+        : primaryEngine
+          ? "reconnect_required"
+          : "missing";
+  const action =
+    verificationStatus === "connected"
+      ? undefined
+      : {
+          kind: "connect_engine" as const,
+          ...buildLocalizedOnboardingAction(language, "connect_engine"),
+        };
+  const accountSummary = primaryEngine?.accountLabel ? ` (${primaryEngine.accountLabel})` : "";
+  const enginePathPrompt = localizedEnginePathPrompt(language);
+  const enginePathChoices = buildEnginePathChoices({
+    language,
+    primaryEngine,
+    verificationStatus,
+    action,
+  });
+
+  if (language === "de") {
+    if (verificationStatus === "connected") {
+      return {
+        installerFlavor,
+        kind,
+        authMode,
+        connectionStatus,
+        verificationStatus,
+        accountLabel: primaryEngine?.accountLabel,
+        lastCheckedAt: primaryEngine?.lastCheckedAt,
+        lastFailureAt: primaryEngine?.lastFailureAt,
+        failureReason: primaryEngine?.failureReason,
+        summary: `Primaere Engine verifiziert${accountSummary}`,
+        detail:
+          "ChipOS hat die primaere Engine erfolgreich verifiziert. Sobald das restliche Hintergrund-Setup abgeschlossen ist, kann diese Installation voll bereit werden.",
+        ownerAction:
+          "Behalte das Hintergrund-Setup im Blick, bis ChipOS von Fallback nutzbar auf voll bereit wechselt.",
+        enginePathPrompt,
+        enginePathChoices,
+      };
+    }
+    if (verificationStatus === "installing") {
+      return {
+        installerFlavor,
+        kind,
+        authMode,
+        connectionStatus,
+        verificationStatus,
+        accountLabel: primaryEngine?.accountLabel,
+        lastCheckedAt: primaryEngine?.lastCheckedAt,
+        lastFailureAt: primaryEngine?.lastFailureAt,
+        failureReason: primaryEngine?.failureReason,
+        summary: `Primaere Engine wird geprueft${accountSummary}`,
+        detail:
+          "ChipOS prueft gerade die primaere Engine. Der Founder-Workspace bleibt nutzbar, aber die Installation bleibt im Fallback, bis diese Pruefung erfolgreich abgeschlossen ist.",
+        ownerAction: "Warte auf das Verifikationsergebnis oder pruefe spaeter erneut den Engine-Status.",
+        enginePathPrompt,
+        enginePathChoices,
+        nextAction: action,
+      };
+    }
+    if (verificationStatus === "reconnect_required") {
+      return {
+        installerFlavor,
+        kind,
+        authMode,
+        connectionStatus,
+        verificationStatus,
+        accountLabel: primaryEngine?.accountLabel,
+        lastCheckedAt: primaryEngine?.lastCheckedAt,
+        lastFailureAt: primaryEngine?.lastFailureAt,
+        failureReason: primaryEngine?.failureReason,
+        summary: `Primaere Engine muss erneut verbunden werden${accountSummary}`,
+        detail:
+          primaryEngine?.failureReason ||
+          "ChipOS konnte die primaere Engine nicht verifizieren. Der Founder-Workspace bleibt im Fallback nutzbar, bis du die Engine-Verbindung reparierst.",
+        ownerAction:
+          "Waehle zuerst Codex CLI, Claude CLI, API-Key, lokalen Modellpfad oder menschliche Hilfe und verifiziere danach den gewaehlten Pfad.",
+        enginePathPrompt,
+        enginePathChoices,
+        nextAction: action,
+      };
+    }
+    return {
+      installerFlavor,
+      kind,
+      authMode,
+      connectionStatus,
+      verificationStatus,
+      accountLabel: primaryEngine?.accountLabel,
+      lastCheckedAt: primaryEngine?.lastCheckedAt,
+      lastFailureAt: primaryEngine?.lastFailureAt,
+      failureReason: primaryEngine?.failureReason,
+      summary: "Primaere Engine fehlt",
+      detail:
+        "ChipOS kann den Founder-Workspace schon im Fallback bedienen, aber eine primaere Engine muss noch verbunden und verifiziert werden, bevor diese Installation voll bereit sein kann.",
+      ownerAction: "Waehle zuerst Codex CLI, Claude CLI, API-Key, lokalen Modellpfad oder menschliche Hilfe.",
+      enginePathPrompt,
+      enginePathChoices,
+      nextAction: action,
+    };
+  }
+
+  if (language === "vi") {
+    if (verificationStatus === "connected") {
+      return {
+        installerFlavor,
+        kind,
+        authMode,
+        connectionStatus,
+        verificationStatus,
+        accountLabel: primaryEngine?.accountLabel,
+        lastCheckedAt: primaryEngine?.lastCheckedAt,
+        lastFailureAt: primaryEngine?.lastFailureAt,
+        failureReason: primaryEngine?.failureReason,
+        summary: `Primary engine da duoc xac minh${accountSummary}`,
+        detail:
+          "ChipOS da xac minh primary engine thanh cong. Khi background setup con lai hoan tat, cai dat nay moi co the tro thanh fully ready.",
+        ownerAction:
+          "Tiep tuc theo doi background setup cho toi khi ChipOS chuyen tu fallback usable sang fully ready.",
+        enginePathPrompt,
+        enginePathChoices,
+      };
+    }
+    if (verificationStatus === "installing") {
+      return {
+        installerFlavor,
+        kind,
+        authMode,
+        connectionStatus,
+        verificationStatus,
+        accountLabel: primaryEngine?.accountLabel,
+        lastCheckedAt: primaryEngine?.lastCheckedAt,
+        lastFailureAt: primaryEngine?.lastFailureAt,
+        failureReason: primaryEngine?.failureReason,
+        summary: `Dang xac minh primary engine${accountSummary}`,
+        detail:
+          "ChipOS dang kiem tra primary engine. Founder workspace van dung duoc, nhung cai dat se o fallback cho toi khi buoc xac minh nay thanh cong.",
+        ownerAction: "Cho ket qua xac minh hoac xem lai trang thai engine sau.",
+        enginePathPrompt,
+        enginePathChoices,
+        nextAction: action,
+      };
+    }
+    if (verificationStatus === "reconnect_required") {
+      return {
+        installerFlavor,
+        kind,
+        authMode,
+        connectionStatus,
+        verificationStatus,
+        accountLabel: primaryEngine?.accountLabel,
+        lastCheckedAt: primaryEngine?.lastCheckedAt,
+        lastFailureAt: primaryEngine?.lastFailureAt,
+        failureReason: primaryEngine?.failureReason,
+        summary: `Can ket noi lai primary engine${accountSummary}`,
+        detail:
+          primaryEngine?.failureReason ||
+          "ChipOS khong the xac minh primary engine. Founder workspace van co the dung o fallback cho toi khi ban sua lai ket noi engine.",
+        ownerAction:
+          "Truoc tien hay chon Codex CLI, Claude CLI, API key, local model sau, hoac human guidance; sau do xac minh duong da chon.",
+        enginePathPrompt,
+        enginePathChoices,
+        nextAction: action,
+      };
+    }
+    return {
+      installerFlavor,
+      kind,
+      authMode,
+      connectionStatus,
+      verificationStatus,
+      accountLabel: primaryEngine?.accountLabel,
+      lastCheckedAt: primaryEngine?.lastCheckedAt,
+      lastFailureAt: primaryEngine?.lastFailureAt,
+      failureReason: primaryEngine?.failureReason,
+      summary: "Chua co primary engine",
+      detail:
+        "ChipOS da co the phuc vu founder workspace trong fallback, nhung van can ket noi va xac minh primary engine truoc khi coi cai dat nay la fully ready.",
+      ownerAction: "Truoc tien hay chon Codex CLI, Claude CLI, API key, local model sau, hoac human guidance.",
+      enginePathPrompt,
+      enginePathChoices,
+      nextAction: action,
+    };
+  }
+
+  if (verificationStatus === "connected") {
+    return {
+      installerFlavor,
+      kind,
+      authMode,
+      connectionStatus,
+      verificationStatus,
+      accountLabel: primaryEngine?.accountLabel,
+      lastCheckedAt: primaryEngine?.lastCheckedAt,
+      lastFailureAt: primaryEngine?.lastFailureAt,
+      failureReason: primaryEngine?.failureReason,
+      summary: `Primary engine verified${accountSummary}`,
+      detail:
+        "ChipOS has verified the primary engine successfully. Once the remaining background setup finishes, this install can become fully ready.",
+      ownerAction:
+        "Keep the background setup moving until ChipOS transitions from fallback usable to fully ready.",
+      enginePathPrompt,
+      enginePathChoices,
+    };
+  }
+  if (verificationStatus === "installing") {
+    return {
+      installerFlavor,
+      kind,
+      authMode,
+      connectionStatus,
+      verificationStatus,
+      accountLabel: primaryEngine?.accountLabel,
+      lastCheckedAt: primaryEngine?.lastCheckedAt,
+      lastFailureAt: primaryEngine?.lastFailureAt,
+      failureReason: primaryEngine?.failureReason,
+      summary: `Primary engine verification running${accountSummary}`,
+      detail:
+        "ChipOS is checking the primary engine now. The founder workspace stays usable, but the install remains in fallback until this verification succeeds.",
+      ownerAction: "Wait for the verification result or review the engine state again in a moment.",
+      enginePathPrompt,
+      enginePathChoices,
+      nextAction: action,
+    };
+  }
+  if (verificationStatus === "reconnect_required") {
+    return {
+      installerFlavor,
+      kind,
+      authMode,
+      connectionStatus,
+      verificationStatus,
+      accountLabel: primaryEngine?.accountLabel,
+      lastCheckedAt: primaryEngine?.lastCheckedAt,
+      lastFailureAt: primaryEngine?.lastFailureAt,
+      failureReason: primaryEngine?.failureReason,
+      summary: `Primary engine needs reconnect${accountSummary}`,
+      detail:
+        primaryEngine?.failureReason ||
+        "ChipOS could not verify the selected execution path. The founder workspace remains usable in fallback until you choose and verify a real path.",
+      ownerAction:
+        "Choose Codex CLI, Claude CLI, API key, local model later, or human guidance, then verify the selected path.",
+      enginePathPrompt,
+      enginePathChoices,
+      nextAction: action,
+    };
+  }
+  return {
+    installerFlavor,
+    kind,
+    authMode,
+    connectionStatus,
+    verificationStatus,
+    accountLabel: primaryEngine?.accountLabel,
+    lastCheckedAt: primaryEngine?.lastCheckedAt,
+    lastFailureAt: primaryEngine?.lastFailureAt,
+    failureReason: primaryEngine?.failureReason,
+    summary: "Primary engine missing",
+    detail:
+      "ChipOS can already serve the founder workspace in fallback, but a real execution path still needs to be chosen and verified before this install can be fully ready.",
+    ownerAction: "Choose Codex CLI, Claude CLI, API key, local model later, or human guidance.",
+    enginePathPrompt,
+    enginePathChoices,
+    nextAction: action,
+  };
+}
+
+function buildInstallReadinessTransition(input: {
+  language: OwnerProfile["preferredLanguage"];
+  status: InstallReadiness["status"];
+  primaryEngineProbe: SetupPrimaryEngineProbeArtifact;
+  missing: string[];
+  setupStatus: SetupPlan["status"];
+}): InstallReadiness["transition"] {
+  const { language, status, primaryEngineProbe, missing, setupStatus } = input;
+  const engineAction = primaryEngineProbe.nextAction;
+  const localAction =
+    status === "engine_connected"
+      ? {
+          kind: "finish_local_setup" as const,
+          ...buildLocalizedOnboardingAction(language, "finish_local_setup"),
+        }
+      : undefined;
+  const setupAction =
+    (status === "engine_connected" || status === "local_runtime_complete") && setupStatus !== "completed"
+      ? {
+          kind: "review_setup" as const,
+          ...buildLocalizedOnboardingAction(language, "review_setup"),
+        }
+      : undefined;
+
+  if (language === "de") {
+    if (status === "fully_ready") {
+      return {
+        targetStatus: "fully_ready",
+        summary: "Diese Installation hat den Status voll bereit erreicht.",
+        detail: "Owner-Zugriff, Founder-Bindung, primaere Engine und Hintergrund-Setup sind jetzt alle im gruenen Bereich.",
+        blockers: [],
+      };
+    }
+    if (status === "local_runtime_complete") {
+      return {
+        targetStatus: "fully_ready",
+        summary: "ChipOS hat jetzt die primaere Engine und den echten lokalen Pfad, aber das restliche Hintergrund-Setup blockiert noch voll bereit.",
+        detail: "Die verbleibende Arbeit liegt jetzt im restlichen Hintergrund-Setup, nicht mehr bei Engine oder lokalem Runtime-Pfad.",
+        blockers: missing,
+        nextAction: setupAction,
+      };
+    }
+    if (status === "engine_connected") {
+      return {
+        targetStatus: "fully_ready",
+        summary: "ChipOS hat jetzt eine verifizierte primaere Engine, aber der echte lokale Runtime- und Modellpfad blockiert noch voll bereit.",
+        detail: "Der Founder-Workspace ist nicht mehr am Engine-Schritt blockiert. Jetzt muss der echte lokale Pfad fuer Local-fast und Local-strong sauber vervollstaendigt werden.",
+        blockers: missing,
+        nextAction: localAction || setupAction,
+      };
+    }
+    if (status === "fallback_usable") {
+      return {
+        targetStatus: "fully_ready",
+        summary: "ChipOS ist jetzt nutzbar, aber die primaere Engine blockiert weiterhin den Schritt zu voll bereit.",
+        detail:
+          "Der Founder-Workspace bleibt im Fallback nutzbar. Erst nach einer erfolgreich verifizierten primaeren Engine kann ChipOS in Richtung voll bereit wechseln.",
+        blockers: missing,
+        nextAction: engineAction,
+      };
+    }
+    return {
+      targetStatus: "fully_ready",
+      summary: "ChipOS hat die Voraussetzungen fuer voll bereit noch nicht erreicht.",
+      detail: "Schliesse zuerst die Owner-, Binding- oder Recovery-Voraussetzungen ab, bevor die finale Bereitschaft erreichbar wird.",
+      blockers: missing,
+      nextAction: engineAction,
+    };
+  }
+
+  if (language === "vi") {
+    if (status === "fully_ready") {
+      return {
+        targetStatus: "fully_ready",
+        summary: "Cai dat nay da dat trang thai fully ready.",
+        detail: "Owner access, founder binding, primary engine, va background setup hien deu da san sang.",
+        blockers: [],
+      };
+    }
+    if (status === "local_runtime_complete") {
+      return {
+        targetStatus: "fully_ready",
+        summary: "ChipOS da co primary engine va duong local that, nhung background setup con lai van chan fully ready.",
+        detail: "Phan viec con lai hien nam o background setup, khong con nam o engine hay local runtime nua.",
+        blockers: missing,
+        nextAction: setupAction,
+      };
+    }
+    if (status === "engine_connected") {
+      return {
+        targetStatus: "fully_ready",
+        summary: "ChipOS da xac minh primary engine, nhung duong local runtime va local model that van chan fully ready.",
+        detail: "Founder workspace khong con bi chan boi engine nua. Gio can hoan tat duong local fast va local strong that mot cach sach se.",
+        blockers: missing,
+        nextAction: localAction || setupAction,
+      };
+    }
+    if (status === "fallback_usable") {
+      return {
+        targetStatus: "fully_ready",
+        summary: "ChipOS da dung duoc, nhung primary engine van dang chan buoc chuyen sang fully ready.",
+        detail:
+          "Founder workspace van dung duoc trong fallback. ChipOS chi co the tien toi fully ready sau khi primary engine duoc xac minh thanh cong.",
+        blockers: missing,
+        nextAction: engineAction,
+      };
+    }
+    return {
+      targetStatus: "fully_ready",
+      summary: "ChipOS van chua dat du dieu kien de fully ready.",
+      detail: "Hoan tat owner, binding, hoac recovery truoc, roi moi co the dat muc san sang cuoi cung.",
+      blockers: missing,
+      nextAction: engineAction,
+    };
+  }
+
+  if (status === "fully_ready") {
+    return {
+      targetStatus: "fully_ready",
+      summary: "This install has reached fully ready.",
+      detail: "Owner access, founder binding, the primary engine, and background setup are all in the healthy state now.",
+      blockers: [],
+    };
+  }
+  if (status === "local_runtime_complete") {
+    return {
+      targetStatus: "fully_ready",
+      summary: "ChipOS now has the primary engine and the real local path, but the remaining background setup is still blocking fully ready.",
+      detail: "The remaining work is now in the rest of background setup, not in the engine or local runtime path anymore.",
+      blockers: missing,
+      nextAction: setupAction,
+    };
+  }
+  if (status === "engine_connected") {
+    return {
+      targetStatus: "fully_ready",
+      summary: "ChipOS now has a verified primary engine, but the real local runtime and model path is still blocking fully ready.",
+      detail: "The founder workspace is no longer blocked on the engine step. The next honest gap is to finish the real local fast and local strong path cleanly.",
+      blockers: missing,
+      nextAction: localAction || setupAction,
+    };
+  }
+  if (status === "fallback_usable") {
+    return {
+      targetStatus: "fully_ready",
+      summary: "ChipOS is usable now, but the primary engine is still blocking the move to fully ready.",
+      detail:
+        "The founder workspace remains usable in fallback. ChipOS only moves toward fully ready after the primary engine verifies successfully.",
+      blockers: missing,
+      nextAction: engineAction,
+    };
+  }
+  return {
+    targetStatus: "fully_ready",
+    summary: "ChipOS has not reached the prerequisites for fully ready yet.",
+    detail: "Finish the owner, binding, or recovery prerequisites first before the install can advance to final readiness.",
+    blockers: missing,
+    nextAction: engineAction,
+  };
+}
+
+function buildInstallReadinessMilestones(input: {
+  language: OwnerProfile["preferredLanguage"];
+  handoffReady: boolean;
+  canChat: boolean;
+  primaryEngineReady: boolean;
+  localRuntimeComplete: boolean;
+  localRuntimeAvailable: boolean;
+  localSmallModelReady: boolean;
+  localStrongModelReady: boolean;
+  setupComplete: boolean;
+  primaryEngineProbe: SetupPrimaryEngineProbeArtifact;
+  transition: InstallReadiness["transition"];
+}): InstallReadiness["milestones"] {
+  const {
+    language,
+    handoffReady,
+    canChat,
+    primaryEngineReady,
+    localRuntimeComplete,
+    localRuntimeAvailable,
+    localSmallModelReady,
+    localStrongModelReady,
+    setupComplete,
+    primaryEngineProbe,
+    transition,
+  } = input;
+  const fallbackAction = handoffReady
+    ? {
+        kind: "continue_chat" as const,
+        ...buildLocalizedOnboardingAction(language, "continue_chat"),
+      }
+    : undefined;
+  const localAction =
+    localRuntimeComplete
+      ? undefined
+      : {
+          kind: "finish_local_setup" as const,
+          ...buildLocalizedOnboardingAction(language, "finish_local_setup"),
+        };
+  const setupAction =
+    !setupComplete
+      ? {
+          kind: "review_setup" as const,
+          ...buildLocalizedOnboardingAction(language, "review_setup"),
+        }
+      : undefined;
+
+  if (language === "de") {
+    return {
+      fallbackUsable: {
+        state: handoffReady && canChat ? "completed" : canChat ? "pending" : "blocked",
+        title: "Fallback nutzbar",
+        detail:
+          handoffReady && canChat
+            ? "Der Founder-Workspace ist schon nutzbar, waehrend ChipOS die restliche Installation weiter erklaert."
+            : canChat
+              ? "ChipOS ist erreichbar, aber der Founder-Workspace ist noch nicht sauber fuer den aktiven Installationspfad gebunden."
+              : "ChipOS kann den Founder-Workspace noch nicht sicher fuer Live-Arbeit oeffnen.",
+        nextAction: fallbackAction,
+      },
+      engineConnected: {
+        state: primaryEngineReady ? "completed" : handoffReady ? "blocked" : "pending",
+        title: "Engine verbunden",
+        detail: primaryEngineReady
+          ? "Die primaere Engine ist verifiziert und kann den Produktionspfad tragen."
+          : primaryEngineProbe.detail,
+        nextAction: primaryEngineProbe.nextAction,
+      },
+      localRuntimeComplete: {
+        state: localRuntimeComplete ? "completed" : handoffReady ? "blocked" : "pending",
+        title: "Lokale Runtime komplett",
+        detail: localRuntimeComplete
+          ? "Lokale Runtime sowie Local-fast- und Local-strong-Modelle sind bereit fuer echten lokalen Betrieb."
+          : localRuntimeAvailable && (localSmallModelReady || localStrongModelReady)
+            ? "ChipOS kann bereits echte lokale Pfade nutzen, aber erst mit Local-fast und Local-strong zusammen ist die lokale Installation komplett."
+            : "Die echte lokale Runtime ist noch nicht komplett; ChipOS kann bis dahin weiter im Fallback landen und dort noch Mock-Lokalpfade verwenden.",
+        nextAction: localAction,
+      },
+      fullyReady: {
+        state: primaryEngineReady && localRuntimeComplete && setupComplete ? "completed" : handoffReady ? "blocked" : "pending",
+        title: "Voll bereit",
+        detail: transition.summary,
+        nextAction: transition.nextAction || setupAction,
+      },
+    };
+  }
+
+  if (language === "vi") {
+    return {
+      fallbackUsable: {
+        state: handoffReady && canChat ? "completed" : canChat ? "pending" : "blocked",
+        title: "Fallback co the dung",
+        detail:
+          handoffReady && canChat
+            ? "Founder workspace da dung duoc trong khi ChipOS tiep tuc hoan tat phan cai dat con lai."
+            : canChat
+              ? "ChipOS da truy cap duoc, nhung founder workspace van chua gan dung voi duong cai dat hien tai."
+              : "ChipOS van chua mo duoc founder workspace mot cach an toan cho cong viec live.",
+        nextAction: fallbackAction,
+      },
+      engineConnected: {
+        state: primaryEngineReady ? "completed" : handoffReady ? "blocked" : "pending",
+        title: "Engine da ket noi",
+        detail: primaryEngineReady
+          ? "Primary engine da duoc xac minh va co the chay duong san xuat chinh."
+          : primaryEngineProbe.detail,
+        nextAction: primaryEngineProbe.nextAction,
+      },
+      localRuntimeComplete: {
+        state: localRuntimeComplete ? "completed" : handoffReady ? "blocked" : "pending",
+        title: "Local runtime hoan tat",
+        detail: localRuntimeComplete
+          ? "Local runtime cung local fast va local strong model da san sang cho duong local that."
+          : localRuntimeAvailable && (localSmallModelReady || localStrongModelReady)
+            ? "ChipOS da co the dung mot so duong local that, nhung local install chi duoc coi la hoan tat khi ca local fast va local strong cung san sang."
+            : "Duong local that van chua hoan tat; cho toi luc do ChipOS van co the phai dung mock local fallback.",
+        nextAction: localAction,
+      },
+      fullyReady: {
+        state: primaryEngineReady && localRuntimeComplete && setupComplete ? "completed" : handoffReady ? "blocked" : "pending",
+        title: "Fully ready",
+        detail: transition.summary,
+        nextAction: transition.nextAction || setupAction,
+      },
+    };
+  }
+
+  return {
+    fallbackUsable: {
+      state: handoffReady && canChat ? "completed" : canChat ? "pending" : "blocked",
+      title: "Fallback usable",
+      detail:
+        handoffReady && canChat
+          ? "The founder workspace is already usable while ChipOS continues the rest of the install."
+          : canChat
+            ? "ChipOS can be reached, but the founder workspace is not cleanly bound to the active install path yet."
+            : "ChipOS cannot safely open the founder workspace for live work yet.",
+      nextAction: fallbackAction,
+    },
+    engineConnected: {
+      state: primaryEngineReady ? "completed" : handoffReady ? "blocked" : "pending",
+      title: "Engine connected",
+      detail: primaryEngineReady
+        ? "The primary engine is verified and can carry the non-fallback path."
+        : primaryEngineProbe.detail,
+      nextAction: primaryEngineProbe.nextAction,
+    },
+    localRuntimeComplete: {
+      state: localRuntimeComplete ? "completed" : handoffReady ? "blocked" : "pending",
+      title: "Local runtime complete",
+      detail: localRuntimeComplete
+        ? "The local runtime plus both local fast and local strong models are ready for real local-first execution."
+        : localRuntimeAvailable && (localSmallModelReady || localStrongModelReady)
+          ? "ChipOS can already use real local lanes, but the local install is not complete until both local fast and local strong are ready."
+          : "The real local runtime path is still incomplete, so ChipOS may still rely on mock local fallback until that path is finished.",
+      nextAction: localAction,
+    },
+    fullyReady: {
+      state: primaryEngineReady && localRuntimeComplete && setupComplete ? "completed" : handoffReady ? "blocked" : "pending",
+      title: "Fully ready",
+      detail: transition.summary,
+      nextAction: transition.nextAction || setupAction,
+    },
+  };
+}
+
+function deriveInstallReadiness(input: {
+  language: OwnerProfile["preferredLanguage"];
+  owner: OwnerProfile | null;
+  recovery: RecoveryState | null;
+  channel: Channel | null;
+  project: ProjectRoot | null;
+  primaryEngine: EngineConnection | null;
+  setupStatus: SetupPlan["status"];
+  setupEnvironment: SetupEnvironmentSnapshot;
+}): InstallReadiness {
+  const ownerClaimed = Boolean(input.owner);
+  const sessionProjectBound =
+    Boolean(input.channel?.boundProjectId) &&
+    Boolean(input.project) &&
+    input.channel?.boundProjectId === input.project?.projectId;
+  const handoffReady = ownerClaimed && sessionProjectBound && input.recovery?.status !== "recovery_required";
+  const canChat = ownerClaimed && input.recovery?.status !== "recovery_required";
+  const primaryEngineReady = input.primaryEngine?.status === "connected";
+  const setupComplete = input.setupStatus === "completed";
+  const localRuntimeComplete =
+    input.setupEnvironment.localRuntimeAvailable &&
+    input.setupEnvironment.localSmallModelReady &&
+    input.setupEnvironment.localStrongModelReady;
+  const installStatus: InstallReadiness["status"] =
+    input.recovery?.status === "recovery_required"
+      ? "recovery_blocked"
+      : !ownerClaimed
+        ? "awaiting_owner"
+        : !handoffReady
+          ? "bootstrap_incomplete"
+          : !primaryEngineReady
+            ? "fallback_usable"
+            : !localRuntimeComplete
+              ? "engine_connected"
+              : !setupComplete
+                ? "local_runtime_complete"
+                : "fully_ready";
+  const missingKeys: InstallRequirementKey[] = [];
+
+  if (!ownerClaimed) {
+    missingKeys.push("owner_claim");
+  }
+  if (!sessionProjectBound) {
+    missingKeys.push("bound_project");
+  }
+  if (input.recovery?.status === "recovery_required") {
+    missingKeys.push("recovery_review");
+  }
+  if (handoffReady && !primaryEngineReady) {
+    missingKeys.push("primary_engine");
+  }
+  if (handoffReady && !input.setupEnvironment.localRuntimeAvailable) {
+    missingKeys.push("local_runtime");
+  }
+  if (handoffReady && !input.setupEnvironment.localSmallModelReady) {
+    missingKeys.push("local_small_model");
+  }
+  if (handoffReady && !input.setupEnvironment.localStrongModelReady) {
+    missingKeys.push("local_strong_model");
+  }
+  if (handoffReady && input.setupStatus === "failed") {
+    missingKeys.push("setup_failed");
+  } else if (handoffReady && input.setupStatus === "paused") {
+    missingKeys.push("setup_paused");
+  } else if (handoffReady && !setupComplete) {
+    missingKeys.push("setup_remaining");
+  }
+  const localizedState = localizeInstallReadinessState({
+    language: input.language,
+    status: installStatus,
+    primaryEngineReady,
+  });
+  const localizedMissing = dedupeList(
+    missingKeys.map((key) => localizeInstallRequirement(input.language, key))
+  );
+  const primaryEngineProbe = buildPrimaryEngineProbeArtifact({
+    language: input.language,
+    primaryEngine: input.primaryEngine,
+  });
+  const transition = buildInstallReadinessTransition({
+    language: input.language,
+    status: installStatus,
+    primaryEngineProbe,
+    missing: localizedMissing,
+    setupStatus: input.setupStatus,
+  });
+  const milestones = buildInstallReadinessMilestones({
+    language: input.language,
+    handoffReady,
+    canChat,
+    primaryEngineReady,
+    localRuntimeComplete,
+    localRuntimeAvailable: input.setupEnvironment.localRuntimeAvailable,
+    localSmallModelReady: input.setupEnvironment.localSmallModelReady,
+    localStrongModelReady: input.setupEnvironment.localStrongModelReady,
+    setupComplete,
+    primaryEngineProbe,
+    transition,
+  });
+
+  if (input.recovery?.status === "recovery_required") {
+    return {
+      status: "recovery_blocked",
+      title: localizedState.title,
+      summary: localizedState.summary,
+      ownerClaimed,
+      handoffReady,
+      canChat,
+      fullyReady: false,
+      missing: localizedMissing,
+      primaryEngine: primaryEngineProbe,
+      transition,
+      milestones,
+    };
+  }
+
+  if (!ownerClaimed) {
+    return {
+      status: "awaiting_owner",
+      title: localizedState.title,
+      summary: localizedState.summary,
+      ownerClaimed,
+      handoffReady,
+      canChat,
+      fullyReady: false,
+      missing: localizedMissing,
+      primaryEngine: primaryEngineProbe,
+      transition,
+      milestones,
+    };
+  }
+
+  if (!handoffReady) {
+    return {
+      status: "bootstrap_incomplete",
+      title: localizedState.title,
+      summary: localizedState.summary,
+      ownerClaimed,
+      handoffReady,
+      canChat,
+      fullyReady: false,
+      missing: localizedMissing,
+      primaryEngine: primaryEngineProbe,
+      transition,
+      milestones,
+    };
+  }
+
+  if (primaryEngineReady && localRuntimeComplete && !setupComplete) {
+    return {
+      status: "local_runtime_complete",
+      title: localizedState.title,
+      summary: localizedState.summary,
+      ownerClaimed,
+      handoffReady,
+      canChat,
+      fullyReady: false,
+      missing: localizedMissing,
+      primaryEngine: primaryEngineProbe,
+      transition,
+      milestones,
+    };
+  }
+
+  if (primaryEngineReady && !localRuntimeComplete) {
+    return {
+      status: "engine_connected",
+      title: localizedState.title,
+      summary: localizedState.summary,
+      ownerClaimed,
+      handoffReady,
+      canChat,
+      fullyReady: false,
+      missing: localizedMissing,
+      primaryEngine: primaryEngineProbe,
+      transition,
+      milestones,
+    };
+  }
+
+  if (primaryEngineReady && localRuntimeComplete && setupComplete) {
+    return {
+      status: "fully_ready",
+      title: localizedState.title,
+      summary: localizedState.summary,
+      ownerClaimed,
+      handoffReady,
+      canChat,
+      fullyReady: true,
+      missing: [],
+      primaryEngine: primaryEngineProbe,
+      transition,
+      milestones,
+    };
+  }
+
+  return {
+    status: "fallback_usable",
+    title: localizedState.title,
+    summary: localizedState.summary,
+    ownerClaimed,
+    handoffReady,
+    canChat,
+    fullyReady: false,
+    missing: localizedMissing,
+    primaryEngine: primaryEngineProbe,
+    transition,
+    milestones,
+  };
+}
+
 function summarizeSetup(snapshot: SetupProgressSnapshot | null): SetupGuidanceSummary | null {
   if (!snapshot) return null;
   return {
@@ -153,6 +1287,7 @@ function summarizeSetup(snapshot: SetupProgressSnapshot | null): SetupGuidanceSu
     currentStage: snapshot.stageSummary.currentStage,
     lastErrorSummary: snapshot.plan.lastErrorSummary,
     founderCanChat: snapshot.founderCanChat,
+    installReadiness: snapshot.installReadiness,
     stageSummary: snapshot.stageSummary,
     glyphState: snapshot.glyphState,
   };
@@ -371,6 +1506,12 @@ function deriveSetupStepRecommendedAction(input: {
     step.kind === "install_local_strong_model";
 
   if (step.status === "failed") {
+    if (step.kind === "confirm_primary_engine_health") {
+      return {
+        kind: "connect_engine",
+        ...buildLocalizedOnboardingAction(language, "connect_engine"),
+      };
+    }
     if (isLocalSetupStep) {
       return {
         kind: "repair_local_path",
@@ -394,7 +1535,7 @@ function deriveSetupStepRecommendedAction(input: {
   if (
     step.kind === "confirm_primary_engine_health" &&
     readiness === "blocked" &&
-    (!primaryEngine || primaryEngine.status === "disconnected")
+    (!primaryEngine || primaryEngine.status === "disconnected" || primaryEngine.status === "degraded")
   ) {
     return {
       kind: "connect_engine",
@@ -551,10 +1692,22 @@ function readinessForPendingSetupStep(input: {
   }
 
   if (step.kind === "confirm_primary_engine_health") {
-    if (!primaryEngine || primaryEngine.status === "disconnected") {
+    if (!primaryEngine) {
       return {
         readiness: "blocked",
         reason: "Connect the primary engine first.",
+      };
+    }
+    if (primaryEngine.status === "disconnected") {
+      return {
+        readiness: "blocked",
+        reason: primaryEngine.failureReason || "Connect the primary engine first.",
+      };
+    }
+    if (primaryEngine.status === "degraded") {
+      return {
+        readiness: "blocked",
+        reason: primaryEngine.failureReason || "Repair the primary engine connection first.",
       };
     }
     if (primaryEngine.status === "installing") {
@@ -565,13 +1718,70 @@ function readinessForPendingSetupStep(input: {
     }
   }
 
+  if (step.kind === "install_local_runtime" && !setupEnvironment.localRuntimeAvailable) {
+    if (step.artifacts?.localRuntimeProbe || step.lastTaskSummary) {
+      return {
+        readiness: "blocked",
+        reason:
+          step.lastTaskSummary ||
+          step.artifacts?.localRuntimeProbe?.detail ||
+          "Prepare the local runtime first.",
+      };
+    }
+    return {
+      readiness: "ready",
+      reason: "ChipOS can safely verify the local runtime next.",
+    };
+  }
+
   if (
     (step.kind === "install_local_small_model" || step.kind === "install_local_strong_model") &&
     !setupEnvironment.localRuntimeAvailable
   ) {
+    if (step.artifacts?.localModelProbe || step.lastTaskSummary) {
+      return {
+        readiness: "blocked",
+        reason:
+          step.lastTaskSummary ||
+          step.artifacts?.localModelProbe?.detail ||
+          "Install the local runtime first.",
+      };
+    }
     return {
-      readiness: "blocked",
-      reason: "Install the local runtime first.",
+      readiness: "ready",
+      reason: "ChipOS can verify the local runtime requirement for this model next.",
+    };
+  }
+
+  if (step.kind === "install_local_small_model" && !setupEnvironment.localSmallModelReady) {
+    if (step.artifacts?.localModelProbe || step.lastTaskSummary) {
+      return {
+        readiness: "blocked",
+        reason:
+          step.lastTaskSummary ||
+          step.artifacts?.localModelProbe?.detail ||
+          "Install or connect the local fast model first.",
+      };
+    }
+    return {
+      readiness: "ready",
+      reason: "ChipOS can safely verify the local fast model next.",
+    };
+  }
+
+  if (step.kind === "install_local_strong_model" && !setupEnvironment.localStrongModelReady) {
+    if (step.artifacts?.localModelProbe || step.lastTaskSummary) {
+      return {
+        readiness: "blocked",
+        reason:
+          step.lastTaskSummary ||
+          step.artifacts?.localModelProbe?.detail ||
+          "Install or connect the local strong model first.",
+      };
+    }
+    return {
+      readiness: "ready",
+      reason: "ChipOS can safely verify the local strong model next.",
     };
   }
 
@@ -2780,14 +3990,18 @@ export class ChipKernel {
       channels.find((channel) => channel.kind === "general") ||
       channels[0] ||
       null;
+    const boundActiveProject =
+      activeChannel?.boundProjectId ? this.instance.getProjectRoot(activeChannel.boundProjectId) : null;
     const activeProject =
-      (activeChannel?.boundProjectId ? this.instance.getProjectRoot(activeChannel.boundProjectId) : null) ||
-      projects[0] ||
-      null;
+      boundActiveProject || projects[0] || null;
     const setupEnvironment = detectSetupEnvironment({
       env: process.env,
       engines,
       officialSkillPackages: this.registry.listOfficialSkillPackages(),
+    });
+    const primaryEngineProbe = buildPrimaryEngineProbeArtifact({
+      language: preferredLanguage,
+      primaryEngine,
     });
 
     let changed = false;
@@ -2795,16 +4009,65 @@ export class ChipKernel {
       .listSetupSteps(input.companyId, input.workspaceId, plan.setupPlanId)
       .map((step) => {
         let next = reconcileSetupStepTaskState(step, step.lastTaskId ? this.getTask(step.lastTaskId) : null);
+        if (step.kind === "confirm_primary_engine_health") {
+          const existingProbe = next.artifacts?.primaryEngineProbe;
+          const probeChanged =
+            !existingProbe ||
+            existingProbe.verificationStatus !== primaryEngineProbe.verificationStatus ||
+            existingProbe.connectionStatus !== primaryEngineProbe.connectionStatus ||
+            existingProbe.summary !== primaryEngineProbe.summary ||
+            existingProbe.detail !== primaryEngineProbe.detail ||
+            existingProbe.ownerAction !== primaryEngineProbe.ownerAction ||
+            existingProbe.failureReason !== primaryEngineProbe.failureReason ||
+            existingProbe.lastCheckedAt !== primaryEngineProbe.lastCheckedAt ||
+            existingProbe.lastFailureAt !== primaryEngineProbe.lastFailureAt ||
+            existingProbe.accountLabel !== primaryEngineProbe.accountLabel;
+          if (probeChanged) {
+            next = {
+              ...next,
+              artifacts: {
+                ...(next.artifacts || {}),
+                primaryEngineProbe,
+              },
+            };
+          }
+        }
 
         if (step.kind === "confirm_core_service_health" && step.status !== "completed") {
           next = applySetupStepStatus(next, "completed");
         } else if (step.kind === "confirm_owner_session_flow" && owner && step.status !== "completed") {
           next = applySetupStepStatus(next, "completed");
         } else if (step.kind === "confirm_primary_engine_health" && step.status !== "completed") {
-          if (primaryEngine?.status === "connected" || primaryEngine?.status === "degraded") {
+          if (primaryEngine?.status === "connected") {
             next = applySetupStepStatus(next, "completed");
           } else if (primaryEngine?.status === "installing" && step.status !== "running") {
             next = applySetupStepStatus(next, "running");
+          } else if (
+            (primaryEngine?.status === "disconnected" || primaryEngine?.status === "degraded") &&
+            (primaryEngine.failureReason || step.errorSummary)
+          ) {
+            const errorSummary =
+              primaryEngine.failureReason ||
+              step.errorSummary ||
+              "Primary engine verification failed.";
+            const failed = applySetupStepStatus(next, "failed", {
+              errorSummary,
+            });
+            next =
+              failed === next && next.lastTaskSummary === errorSummary
+                ? next
+                : {
+                    ...failed,
+                    lastTaskSummary: errorSummary,
+                  };
+          } else if (step.status === "failed" || step.status === "running") {
+            next =
+              next.status === "pending" && !next.errorSummary && !next.lastTaskSummary
+                ? next
+                : {
+                    ...applySetupStepStatus(next, "pending"),
+                    lastTaskSummary: undefined,
+                  };
           }
         } else if (step.kind === "install_git_if_missing" && step.status !== "completed" && setupEnvironment.gitAvailable) {
           next = applySetupStepStatus(next, "completed");
@@ -2865,6 +4128,17 @@ export class ChipKernel {
     const lastErrorSummary = failedStep?.errorSummary;
     const completedAt = status === "completed" ? plan.completedAt || nowIso() : undefined;
     const failedAt = status === "failed" ? plan.failedAt || nowIso() : undefined;
+    const recovery = this.instance.getRecoveryState(input.companyId);
+    const installReadiness = deriveInstallReadiness({
+      language: preferredLanguage,
+      owner,
+      recovery,
+      channel: activeChannel,
+      project: boundActiveProject,
+      primaryEngine,
+      setupStatus: status,
+      setupEnvironment,
+    });
 
     if (
       plan.status !== status ||
@@ -2872,7 +4146,7 @@ export class ChipKernel {
       plan.estimatedMinutesRemaining !== estimatedMinutesRemaining ||
       plan.currentStepId !== currentStep?.setupStepId ||
       plan.currentStepTitle !== currentStep?.title ||
-      plan.founderCanChat !== true ||
+      plan.founderCanChat !== installReadiness.canChat ||
       plan.completedAt !== completedAt ||
       plan.failedAt !== failedAt ||
       plan.lastErrorSummary !== lastErrorSummary
@@ -2880,7 +4154,7 @@ export class ChipKernel {
       plan = this.instance.upsertSetupPlan({
         ...plan,
         status,
-        founderCanChat: true,
+        founderCanChat: installReadiness.canChat,
         percentComplete,
         estimatedMinutesRemaining,
         currentStepId: currentStep?.setupStepId,
@@ -2906,14 +4180,15 @@ export class ChipKernel {
       currentStep,
       steps,
       nextExecution,
-      founderCanChat: true,
+      founderCanChat: installReadiness.canChat,
+      installReadiness,
       stageSummary,
       glyphState: buildSetupGlyphState({
         plan,
         currentStep,
         steps,
         nextExecution,
-        founderCanChat: true,
+        founderCanChat: installReadiness.canChat,
         stageSummary,
       }),
     };
@@ -3068,12 +4343,41 @@ export class ChipKernel {
     language: OwnerProfile["preferredLanguage"];
     execution: SetupExecutionPlan;
     project: ProjectRoot | null;
-  }): { summary: string; output: string; artifacts?: SetupStepArtifacts } {
+  }): { status: "completed" | "pending"; summary: string; output: string; artifacts?: SetupStepArtifacts } {
     const setupEnvironment = detectSetupEnvironment({
       env: process.env,
       engines: this.instance.listEngineConnections(input.companyId),
       officialSkillPackages: this.registry.listOfficialSkillPackages(),
     });
+    const primaryEngine = this.instance.getPrimaryEngineConnection(input.companyId);
+    const installerFlavor = primaryEngine?.installerFlavor || "codex";
+    const syncLocalEngine = (
+      kind: "local_small" | "local_strong",
+      status: "connected" | "disconnected",
+      accountLabel: string | undefined,
+      failureReason?: string
+    ) => {
+      const previous =
+        this.instance
+          .listEngineConnections(input.companyId)
+          .filter((entry) => entry.kind === kind)
+          .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0] || null;
+      if (!previous && status !== "connected") {
+        return null;
+      }
+      return this.upsertEngineConnection({
+        engineId: previous?.engineId,
+        companyId: input.companyId,
+        installerFlavor: previous?.installerFlavor || installerFlavor,
+        kind,
+        authMode: previous?.authMode || "account_login",
+        status,
+        accountLabel: accountLabel || previous?.accountLabel,
+        lastCheckedAt: nowIso(),
+        lastFailureAt: status === "connected" ? undefined : nowIso(),
+        failureReason: status === "connected" ? undefined : failureReason,
+      });
+    };
 
     if (input.execution.kind === "scan_safe_project_roots") {
       const discovery = this.discoverProjectCandidateSnapshot({
@@ -3085,6 +4389,7 @@ export class ChipKernel {
       if (input.language === "de") {
         return discovery.candidates.length
           ? {
+              status: "completed",
               summary: `Sichere Projektpfade gescannt. ${discovery.candidates.length} neue Projektkandidaten gefunden.`,
               output: `Gefundene Kandidaten: ${topLabels.join(", ")}${discovery.hasMore ? ", und weitere." : "."}`,
               artifacts: {
@@ -3092,6 +4397,7 @@ export class ChipKernel {
               },
             }
           : {
+              status: "completed",
               summary: "Sichere Projektpfade gescannt. Keine neuen Projektkandidaten gefunden.",
               output: "ChipOS hat die sicheren Standardpfade geprueft und aktuell keine weiteren Server-Projekte entdeckt.",
               artifacts: {
@@ -3102,6 +4408,7 @@ export class ChipKernel {
       if (input.language === "vi") {
         return discovery.candidates.length
           ? {
+              status: "completed",
               summary: `Da quet cac vung project an toan. Tim thay ${discovery.candidates.length} project moi.`,
               output: `Project tim thay: ${topLabels.join(", ")}${discovery.hasMore ? ", va con nua." : "."}`,
               artifacts: {
@@ -3109,6 +4416,7 @@ export class ChipKernel {
               },
             }
           : {
+              status: "completed",
               summary: "Da quet cac vung project an toan. Chua tim thay project moi.",
               output: "ChipOS da kiem tra cac duong dan an toan mac dinh va hien chua co them project server nao.",
               artifacts: {
@@ -3118,6 +4426,7 @@ export class ChipKernel {
       }
       return discovery.candidates.length
         ? {
+            status: "completed",
             summary: `Scanned the safe project roots and found ${discovery.candidates.length} new project candidate${discovery.candidates.length === 1 ? "" : "s"}.`,
             output: `Discovered candidates: ${topLabels.join(", ")}${discovery.hasMore ? ", and more." : "."}`,
             artifacts: {
@@ -3125,6 +4434,7 @@ export class ChipKernel {
             },
           }
         : {
+            status: "completed",
             summary: "Scanned the safe project roots and found no new project candidates.",
             output: "ChipOS checked the default safe server paths and did not find any additional adoptable projects yet.",
             artifacts: {
@@ -3146,11 +4456,13 @@ export class ChipKernel {
       if (input.language === "de") {
         return packages.length
           ? {
+              status: "completed",
               summary: `Offizielle Starter-Skills geprueft. ${packages.length} Skill-Pakete koennen spaeter vorbereitet werden.`,
               output: `Naechste Skill-Pakete fuer ${input.project?.label || "diesen Workspace"}: ${titles.join(", ")}${packages.length > titles.length ? ", und weitere." : "."}`,
               artifacts,
             }
           : {
+              status: "completed",
               summary: "Offizielle Starter-Skills geprueft. Aktuell sind keine Skill-Pakete verfuegbar.",
               output: "ChipOS hat den offiziellen Skill-Katalog geprueft und derzeit keine Starter-Skills gefunden.",
               artifacts,
@@ -3159,11 +4471,13 @@ export class ChipKernel {
       if (input.language === "vi") {
         return packages.length
           ? {
+              status: "completed",
               summary: `Da kiem tra starter skills chinh thuc. Co ${packages.length} goi skill co the chuan bi tiep.`,
               output: `Cac skill tiep theo cho ${input.project?.label || "workspace nay"}: ${titles.join(", ")}${packages.length > titles.length ? ", va con nua." : "."}`,
               artifacts,
             }
           : {
+              status: "completed",
               summary: "Da kiem tra starter skills chinh thuc. Hien chua co goi skill nao.",
               output: "ChipOS da kiem tra skill catalog chinh thuc va hien chua thay starter skill phu hop.",
               artifacts,
@@ -3171,15 +4485,70 @@ export class ChipKernel {
       }
       return packages.length
         ? {
+            status: "completed",
             summary: `Reviewed the official starter skills. ${packages.length} package${packages.length === 1 ? " is" : "s are"} ready for later founder approval.`,
             output: `Recommended starter skills for ${input.project?.label || "this workspace"}: ${titles.join(", ")}${packages.length > titles.length ? ", and more." : "."}`,
             artifacts,
           }
         : {
+            status: "completed",
             summary: "Reviewed the official starter skills. No starter skill packages are available right now.",
             output: "ChipOS checked the official skill catalog and did not find any starter packages to prepare yet.",
             artifacts,
           };
+    }
+
+    if (input.execution.kind === "install_local_runtime") {
+      const runtimeProbe = probeLocalRuntimeBringup(process.env);
+      const artifacts: SetupStepArtifacts = {
+        localRuntimeProbe: runtimeProbe,
+      };
+      if (runtimeProbe.runtimeReachable) {
+        return {
+          status: "completed",
+          summary: runtimeProbe.detail,
+          output: runtimeProbe.installedModels.length
+            ? `Local runtime verified with installed models: ${runtimeProbe.installedModels.join(", ")}.`
+            : "Local runtime verified. No local models are installed yet.",
+          artifacts,
+        };
+      }
+      syncLocalEngine("local_small", "disconnected", runtimeProbe.configuredSmallModel, runtimeProbe.detail);
+      syncLocalEngine("local_strong", "disconnected", runtimeProbe.configuredStrongModel, runtimeProbe.detail);
+      return {
+        status: "pending",
+        summary: runtimeProbe.detail,
+        output: "ChipOS verified the local runtime path safely and did not auto-install or auto-start it.",
+        artifacts,
+      };
+    }
+
+    if (input.execution.kind === "install_local_small_model" || input.execution.kind === "install_local_strong_model") {
+      const kind = input.execution.kind === "install_local_strong_model" ? "local_strong" : "local_small";
+      const label = kind === "local_strong" ? "local strong" : "local fast";
+      const modelProbe = probeLocalModelBringup({
+        env: process.env,
+        kind,
+      });
+      const artifacts: SetupStepArtifacts = {
+        localModelProbe: modelProbe,
+      };
+      if (modelProbe.installed && modelProbe.runtimeReachable) {
+        syncLocalEngine(kind, "connected", modelProbe.configuredModel);
+        return {
+          status: "completed",
+          summary: modelProbe.detail,
+          output: `Verified the ${label} model path: ${modelProbe.configuredModel || "configured model"}.`,
+          artifacts,
+        };
+      }
+      syncLocalEngine(kind, "disconnected", modelProbe.configuredModel, modelProbe.detail);
+      return {
+        status: "pending",
+        summary: modelProbe.detail,
+        output: "ChipOS verified the local model path safely and did not auto-download any model weights.",
+        artifacts,
+      };
     }
 
     if (input.execution.kind === "run_environment_health_checks") {
@@ -3205,6 +4574,7 @@ export class ChipKernel {
       };
       if (input.language === "de") {
         return {
+          status: "completed",
           summary: "Basis-Checks fuer die Server-Umgebung wurden ausgefuehrt.",
           output: `Status: ${statuses.join(", ")}. Node ${process.version} auf ${process.platform}/${process.arch}.`,
           artifacts,
@@ -3212,12 +4582,14 @@ export class ChipKernel {
       }
       if (input.language === "vi") {
         return {
+          status: "completed",
           summary: "Da chay cac health check co ban cho moi truong server.",
           output: `Trang thai: ${statuses.join(", ")}. Node ${process.version} tren ${process.platform}/${process.arch}.`,
           artifacts,
         };
       }
       return {
+        status: "completed",
         summary: "Ran the basic server environment health checks.",
         output: `Status: ${statuses.join(", ")}. Node ${process.version} on ${process.platform}/${process.arch}.`,
         artifacts,
@@ -3225,6 +4597,7 @@ export class ChipKernel {
     }
 
     return {
+      status: "completed",
       summary: `Completed the built-in setup step "${input.execution.title}".`,
       output: input.execution.detail,
     };
@@ -3277,7 +4650,7 @@ export class ChipKernel {
         });
         const latestStep = this.instance.getSetupStep(step.setupStepId) || step;
         this.instance.upsertSetupStep({
-          ...applySetupStepStatus(latestStep, "completed"),
+          ...applySetupStepStatus(latestStep, result.status === "completed" ? "completed" : "pending"),
           lastTaskId: undefined,
           lastTaskStatus: undefined,
           lastTaskSummary: result.summary,
@@ -3289,10 +4662,13 @@ export class ChipKernel {
           workspaceId: input.workspaceId,
           workflowId: `setup:${input.workspaceId}`,
           relationshipId: latestStep.setupStepId,
-          title: `Setup step completed: ${latestStep.title}`,
+          title:
+            result.status === "completed"
+              ? `Setup step completed: ${latestStep.title}`
+              : `Setup step checked: ${latestStep.title}`,
           body: result.summary,
-          tags: setupOperationalMemoryTags("completed", latestStep),
-          glyphs: setupOperationalMemoryGlyphs("completed", latestStep),
+          tags: setupOperationalMemoryTags(result.status === "completed" ? "completed" : "checked", latestStep),
+          glyphs: setupOperationalMemoryGlyphs(result.status === "completed" ? "completed" : "paused", latestStep),
           confidence: 0.88,
         });
         this.persistState();
@@ -3773,10 +5149,26 @@ export class ChipKernel {
       channels.find((channel) => channel.kind === "general") ||
       channels[0] ||
       null;
+    const boundActiveProject =
+      activeChannel?.boundProjectId ? this.instance.getProjectRoot(activeChannel.boundProjectId) : null;
     const discoveryLimit = Math.min(
       Math.max(input.discoveryLimit || input.limit || positiveIntegerFromEnv("CHIPOS_PROJECT_DISCOVERY_LIMIT") || 20, 1),
       100
     );
+    const installReadiness = setup?.installReadiness || deriveInstallReadiness({
+      language: preferredLanguage,
+      owner,
+      recovery,
+      channel: activeChannel,
+      project: boundActiveProject,
+      primaryEngine,
+      setupStatus: setup?.status || "running",
+      setupEnvironment: detectSetupEnvironment({
+        env: process.env,
+        engines,
+        officialSkillPackages: this.registry.listOfficialSkillPackages(),
+      }),
+    });
     const existingProjectPaths = new Set(projects.map((project) => path.resolve(project.rootPath)));
     const artifactDiscoveredProjects = setupArtifacts.discoveredProjects.filter(
       (candidate) => !existingProjectPaths.has(path.resolve(candidate.rootPath))
@@ -3856,6 +5248,7 @@ export class ChipKernel {
       executionBias: companyPolicy.executionBias,
       operatingMode,
       recovery,
+      installReadiness,
       projects,
       channels,
       activeChannel,
@@ -4065,6 +5458,7 @@ export class ChipKernel {
       engines: this.instance.listEngineConnections(onboarding.companyId),
       operatingMode: onboarding.operatingMode,
       recovery: onboarding.recovery,
+      installReadiness: onboarding.installReadiness,
       channel,
       project,
       workerSession,
@@ -4072,7 +5466,7 @@ export class ChipKernel {
       hasOlderMessages: messagePage.hasMore,
       recentTasks: taskPage.tasks,
       hasOlderTasks: taskPage.hasMore,
-      ready: Boolean(channel && project && onboarding.recovery?.status !== "recovery_required"),
+      ready: Boolean(onboarding.installReadiness.handoffReady && onboarding.installReadiness.canChat),
     };
   }
 

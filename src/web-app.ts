@@ -116,10 +116,20 @@ export function renderWebAppHtml(): string {
 
           <section class="card">
             <div class="section-heading">
-              <h2>Primary Engine</h2>
-              <p>Reconnect Codex or Claude from the same founder workspace.</p>
+              <h2>Choose How ChipOS Runs</h2>
+              <p>Choose how ChipOS should think and run. API keys are advanced; Codex CLI or Claude CLI account paths come first when safely available.</p>
             </div>
             <form id="engine-form" class="engine-form">
+              <label>
+                <span>Execution path</span>
+                <select id="engine-execution-path" name="executionPath">
+                  <option value="codex_cli">Use Codex CLI</option>
+                  <option value="claude_cli">Use Claude CLI</option>
+                  <option value="api_key">Connect API key</option>
+                  <option value="local_model_later">Use local model later</option>
+                  <option value="human_guidance">Get guidance</option>
+                </select>
+              </label>
               <label>
                 <span>Engine</span>
                 <select id="engine-installer-flavor" name="installerFlavor">
@@ -130,8 +140,8 @@ export function renderWebAppHtml(): string {
               <label>
                 <span>Access</span>
                 <select id="engine-auth-mode" name="authMode">
-                  <option value="account_login">Subscription login</option>
-                  <option value="api_key">API key</option>
+                  <option value="account_login">CLI / account gateway</option>
+                  <option value="api_key">API key (advanced)</option>
                 </select>
               </label>
               <label>
@@ -143,7 +153,7 @@ export function renderWebAppHtml(): string {
                 <input id="engine-api-key" name="engineApiKey" type="password" autocomplete="off" placeholder="sk-... or anthropic key">
               </label>
               <div class="connection-actions">
-                <button id="save-engine-button" type="submit">Save engine</button>
+                <button id="save-engine-button" type="submit">Verify selected path</button>
                 <button id="open-engine-history-button" type="button" class="ghost">Related history</button>
               </div>
             </form>
@@ -2188,7 +2198,7 @@ function installerFlavorToKind(installerFlavor) {
 }
 
 function operatingModeForEngine(engine) {
-  return engine && (engine.status === 'connected' || engine.status === 'degraded')
+  return engine && engine.status === 'connected'
     ? 'primary_engine'
     : 'local_fallback';
 }
@@ -2404,6 +2414,7 @@ function renderSetupArtifacts(step) {
   if (!step || !step.artifacts) return '';
   const parts = [];
   const artifacts = step.artifacts;
+  const copy = readinessUiCopy((state.bootstrap && state.bootstrap.preferredLanguage) || 'en');
 
   if (Array.isArray(artifacts.discoveredProjects) && artifacts.discoveredProjects.length) {
     const items = artifacts.discoveredProjects.slice(0, 3).map(function (project) {
@@ -2452,6 +2463,69 @@ function renderSetupArtifacts(step) {
           ].join(', ')
         ) +
       '</div>'
+    );
+  }
+
+  if (artifacts.localRuntimeProbe) {
+    const probe = artifacts.localRuntimeProbe;
+    parts.push(
+      '<div class="setup-note"><strong>Local runtime probe:</strong> ' +
+        escapeHtml(
+          [
+            probe.vendor,
+            probe.commandAvailable ? 'command available' : 'command missing',
+            probe.runtimeReachable ? 'runtime reachable' : 'runtime not reachable',
+            probe.providerPathReady ? 'provider path active' : 'provider path inactive',
+            probe.installedModels.length
+              ? 'installed models: ' + probe.installedModels.slice(0, 3).join(', ')
+              : 'installed models: none',
+            probe.autoInstallAttempted ? 'auto-install attempted' : 'no auto-install',
+          ].join(', ')
+        ) +
+      '</div>' +
+      '<div class="setup-note">' + escapeHtml(probe.detail) + '</div>'
+    );
+  }
+
+  if (artifacts.localModelProbe) {
+    const probe = artifacts.localModelProbe;
+    parts.push(
+      '<div class="setup-note"><strong>Local model probe:</strong> ' +
+        escapeHtml(
+          [
+            probe.kind === 'local_strong' ? 'local strong' : 'local fast',
+            probe.configuredModel ? 'configured: ' + probe.configuredModel : 'configured: none',
+            probe.runtimeReachable ? 'runtime reachable' : 'runtime not reachable',
+            probe.providerPathReady ? 'provider path active' : 'provider path inactive',
+            probe.installed ? 'installed locally' : 'not installed locally',
+            probe.autoInstallAttempted ? 'auto-download attempted' : 'no auto-download',
+          ].join(', ')
+        ) +
+      '</div>' +
+      '<div class="setup-note">' + escapeHtml(probe.detail) + '</div>'
+    );
+  }
+
+  if (artifacts.primaryEngineProbe) {
+    const probe = artifacts.primaryEngineProbe;
+    parts.push(
+      '<div class="setup-note"><strong>' + escapeHtml(copy.primaryEngineLabel) + ' probe:</strong> ' +
+        escapeHtml(
+          [
+            probe.installerFlavor,
+            probe.kind,
+            probe.connectionStatus,
+            probe.authMode === 'api_key' ? 'API key' : 'account login',
+            probe.accountLabel ? 'account: ' + probe.accountLabel : 'account: none saved',
+            probe.lastCheckedAt ? 'last checked: ' + probe.lastCheckedAt : 'last checked: never',
+          ].join(', ')
+        ) +
+      '</div>' +
+      '<div class="' + escapeHtml(probe.verificationStatus === 'connected' ? 'setup-note' : 'setup-note setup-note--attention') + '">' +
+        escapeHtml(probe.summary) +
+      '</div>' +
+      '<div class="setup-note">' + escapeHtml(probe.detail) + '</div>' +
+      '<div class="setup-note"><strong>' + escapeHtml(copy.ownerActionLabel) + ':</strong> ' + escapeHtml(probe.ownerAction) + '</div>'
     );
   }
 
@@ -3383,6 +3457,7 @@ async function requestJson(path, options) {
   if (!response.ok) {
     const error = new Error(body && body.error ? body.error : 'Request failed');
     error.status = response.status;
+    error.body = body;
     throw error;
   }
   return body;
@@ -4100,8 +4175,8 @@ function passiveEngineAction(label) {
     label: label,
     nextAction: {
       kind: 'connect_engine',
-      title: 'Connect engine',
-      detail: 'Review the primary engine details and save to reconnect ChipOS.'
+      title: 'Choose compute path',
+      detail: 'Choose how ChipOS should think and run, then verify the selected path.'
     }
   };
 }
@@ -5127,6 +5202,11 @@ function applyActiveProjectContext(project, channel) {
   state.channelIdOverride = channel.channelId;
   resetChannelScopedState();
   if (state.bootstrap) {
+    const installReadiness = state.bootstrap.installReadiness || null;
+    const projectBound =
+      Boolean(channel.boundProjectId) &&
+      Boolean(project.projectId) &&
+      channel.boundProjectId === project.projectId;
     state.bootstrap = {
       ...state.bootstrap,
       channel: channel,
@@ -5136,7 +5216,12 @@ function applyActiveProjectContext(project, channel) {
       hasOlderMessages: false,
       recentTasks: [],
       hasOlderTasks: false,
-      ready: true
+      ready: Boolean(
+        installReadiness &&
+          installReadiness.canChat &&
+          installReadiness.ownerClaimed &&
+          projectBound
+      )
     };
   }
   state.channelMessages = [];
@@ -6290,6 +6375,7 @@ async function saveEngineConnection() {
 
   const bootstrap = state.bootstrap || {};
   const currentEngine = bootstrap.primaryEngine || null;
+  const executionPath = $('engine-execution-path').value || 'codex_cli';
   const installerFlavor = $('engine-installer-flavor').value || 'codex';
   const authMode = $('engine-auth-mode').value || 'account_login';
   const accountLabel = $('engine-account-label').value.trim();
@@ -6297,10 +6383,26 @@ async function saveEngineConnection() {
   const saveButton = $('save-engine-button');
 
   saveButton.disabled = true;
+  if (executionPath === 'local_model_later') {
+    setEngineStatus(
+      'Local model later selected. ChipOS will stay fallback_usable until a real engine or local runtime/model path is verified.',
+      'info'
+    );
+    saveButton.disabled = false;
+    return;
+  }
+  if (executionPath === 'human_guidance') {
+    setEngineStatus(
+      'Guidance selected. Keep using fallback_usable and follow the managed setup path instead of forcing an API key.',
+      'info'
+    );
+    saveButton.disabled = false;
+    return;
+  }
   setEngineStatus(
     authMode === 'api_key'
       ? 'Verifying primary engine connection...'
-      : 'Verifying the installed subscription gateway on this server...',
+      : 'Verifying the selected CLI/account gateway path...',
     'info'
   );
   try {
@@ -6318,19 +6420,56 @@ async function saveEngineConnection() {
       }
     });
     applyVerifiedPrimaryEngine(verified && verified.engine);
-    await applySetupProgressSnapshot(null, {
-      refreshGuidanceToo: true
-    });
+    await Promise.all([
+      refreshBootstrap({
+        refreshWorkerSessions: false,
+        refreshTaskDetail: false,
+        renderAfter: false
+      }),
+      applySetupProgressSnapshot(null, {
+        refreshGuidanceToo: true
+      })
+    ]);
     $('engine-api-key').value = '';
     render();
     setEngineStatus(
       authMode === 'api_key'
         ? 'Primary engine verified and marked connected.'
-        : 'Primary engine verified through the installed subscription gateway.',
+        : 'Primary engine verified through the selected CLI/account gateway path.',
       'info'
     );
   } catch (error) {
-    setEngineStatus(error && error.message ? error.message : 'Could not save the primary engine.', 'error');
+    const failedEngine = error && error.body && error.body.engine ? error.body.engine : null;
+    if (failedEngine) {
+      applyVerifiedPrimaryEngine(failedEngine);
+    }
+    try {
+      await Promise.all([
+        refreshBootstrap({
+          refreshWorkerSessions: false,
+          refreshTaskDetail: false,
+          renderAfter: false
+        }),
+        applySetupProgressSnapshot(null, {
+          refreshGuidanceToo: true
+        })
+      ]);
+    } catch (_refreshError) {
+      // Keep the original verification error as the owner-facing status.
+    }
+    render();
+    const refreshedReadiness =
+      state.bootstrap && state.bootstrap.installReadiness && state.bootstrap.installReadiness.primaryEngine
+        ? state.bootstrap.installReadiness.primaryEngine
+        : null;
+    setEngineStatus(
+      refreshedReadiness
+        ? refreshedReadiness.detail + ' ' + refreshedReadiness.ownerAction
+        : error && error.message
+          ? error.message
+          : 'Could not verify the selected execution path.',
+      'error'
+    );
   } finally {
     saveButton.disabled = false;
   }
@@ -6549,8 +6688,8 @@ async function performNextAction(action) {
     }
     if (action.kind === 'connect_engine') {
       document.getElementById('engine-form').scrollIntoView({ behavior: 'smooth', block: 'center' });
-      $('engine-account-label').focus();
-      setEngineStatus('Review the primary engine details and save to reconnect ChipOS.', 'info');
+      $('engine-execution-path').focus();
+      setEngineStatus('Choose how ChipOS should think and run, then verify Codex CLI, Claude CLI, API key, local later, or guidance.', 'info');
       return;
     }
     if (action.kind === 'finish_local_setup') {
@@ -6689,6 +6828,135 @@ function renderActiveChannelChrome() {
   inputLabel.textContent = 'What should ChipOS do next?';
 }
 
+function readinessUiCopy(language) {
+  if (language === 'de') {
+    return {
+      readyLabel: 'Bereit',
+      yes: 'ja',
+      notYet: 'noch nicht',
+      installReadinessLabel: 'Installationsstatus',
+      installStateLabel: 'Installationszustand',
+      founderCanChatLabel: 'Founder kann chatten',
+      primaryEngineLabel: 'Primaere Engine',
+      enginePathPromptLabel: 'Compute-Pfad',
+      enginePathChoicesLabel: 'Optionen',
+      installPathLabel: 'Pfad zu voll bereit',
+      ownerActionLabel: 'Owner-Aktion',
+      blockersLabel: 'Blocker',
+      milestonesLabel: 'Installationsmeilensteine'
+    };
+  }
+  if (language === 'vi') {
+    return {
+      readyLabel: 'San sang',
+      yes: 'co',
+      notYet: 'chua',
+      installReadinessLabel: 'Do san sang cai dat',
+      installStateLabel: 'Trang thai cai dat',
+      founderCanChatLabel: 'Founder co the chat',
+      primaryEngineLabel: 'Primary engine',
+      enginePathPromptLabel: 'Duong compute',
+      enginePathChoicesLabel: 'Cac lua chon',
+      installPathLabel: 'Duong toi fully ready',
+      ownerActionLabel: 'Hanh dong cua owner',
+      blockersLabel: 'Cac blocker',
+      milestonesLabel: 'Cac moc cai dat'
+    };
+  }
+  return {
+    readyLabel: 'Ready',
+    yes: 'yes',
+    notYet: 'not yet',
+    installReadinessLabel: 'Install readiness',
+    installStateLabel: 'Install state',
+    founderCanChatLabel: 'Founder can chat',
+    primaryEngineLabel: 'Primary engine',
+    enginePathPromptLabel: 'Compute path',
+    enginePathChoicesLabel: 'Choices',
+    installPathLabel: 'Path to fully ready',
+    ownerActionLabel: 'Owner action',
+    blockersLabel: 'Blockers',
+    milestonesLabel: 'Install milestones'
+  };
+}
+
+function renderInstallReadinessPrimaryEngine(copy, installReadiness, options) {
+  const probe = installReadiness && installReadiness.primaryEngine ? installReadiness.primaryEngine : null;
+  if (!probe) return '';
+  const choices = (probe.enginePathChoices || []).map(function (choice) {
+    return '' +
+      '<div class="setup-artifact-item">' +
+        '<strong>' + escapeHtml(choice.title || choice.pathId || 'Option') + '</strong> ' +
+        '<span class="' + escapeHtml(choice.status === 'verified' || choice.status === 'available' ? 'pill success' : choice.status === 'needs_setup' ? 'pill warn' : 'pill') + '">' +
+          escapeHtml(choice.status || 'unknown') +
+        '</span>' +
+        '<p class="setup-note">' + escapeHtml(choice.detail || '') + '</p>' +
+      '</div>';
+  }).join('');
+  return '' +
+    '<div class="' + escapeHtml(probe.verificationStatus === 'connected' ? 'setup-note' : 'setup-note setup-note--attention') + '">' +
+      '<strong>' + escapeHtml(copy.primaryEngineLabel) + ':</strong> ' + escapeHtml(probe.summary) +
+    '</div>' +
+    '<div class="setup-note"><strong>' + escapeHtml(copy.enginePathPromptLabel) + ':</strong> ' + escapeHtml(probe.enginePathPrompt || 'Choose how ChipOS should think and run.') + '</div>' +
+    (
+      choices
+        ? '<div class="setup-artifacts"><strong>' + escapeHtml(copy.enginePathChoicesLabel) + '</strong>' + choices + '</div>'
+        : ''
+    ) +
+    '<div class="setup-note">' + escapeHtml(probe.detail) + '</div>' +
+    '<div class="setup-note"><strong>' + escapeHtml(copy.ownerActionLabel) + ':</strong> ' + escapeHtml(probe.ownerAction) + '</div>' +
+    (
+      options && options.includeAction && probe.nextAction
+        ? '<div class="connection-actions"><button type="button" class="ghost" data-install-primary-engine-action="' + escapeHtml(options.actionScope || 'global') + '">' +
+            escapeHtml(probe.nextAction.title) +
+          '</button></div>'
+        : ''
+    );
+}
+
+function renderInstallReadinessTransition(copy, installReadiness) {
+  const transition = installReadiness && installReadiness.transition ? installReadiness.transition : null;
+  if (!transition) return '';
+  return '' +
+    '<div class="setup-note"><strong>' + escapeHtml(copy.installPathLabel) + ':</strong> ' + escapeHtml(transition.summary) + '</div>' +
+    '<div class="setup-note">' + escapeHtml(transition.detail) + '</div>' +
+    (
+      transition.blockers && transition.blockers.length
+        ? '<div class="setup-note"><strong>' + escapeHtml(copy.blockersLabel) + ':</strong> ' + escapeHtml(transition.blockers.join(' ')) + '</div>'
+        : ''
+    );
+}
+
+function renderInstallReadinessMilestones(copy, installReadiness, scope) {
+  const milestones = installReadiness && installReadiness.milestones ? installReadiness.milestones : null;
+  if (!milestones) return '';
+  const ordered = [
+    milestones.fallbackUsable,
+    milestones.engineConnected,
+    milestones.localRuntimeComplete,
+    milestones.fullyReady
+  ].filter(Boolean);
+  const items = ordered.map(function (milestone, index) {
+    const actionKey = scope + '-' + String(index);
+    return '' +
+      '<div class="setup-artifact-item">' +
+        '<strong>' + escapeHtml(milestone.title || 'Milestone') + '</strong><br>' +
+        '<span class="' + escapeHtml(milestone.state === 'completed' ? 'pill success' : milestone.state === 'blocked' ? 'pill warn' : 'pill') + '">' +
+          escapeHtml(milestone.state || 'pending') +
+        '</span>' +
+        '<p class="setup-note">' + escapeHtml(milestone.detail || '') + '</p>' +
+        (
+          milestone.nextAction
+            ? '<div class="connection-actions"><button type="button" class="ghost" data-install-milestone-action="' + escapeHtml(actionKey) + '">' +
+                escapeHtml(milestone.nextAction.title) +
+              '</button></div>'
+            : ''
+        ) +
+      '</div>';
+  }).join('');
+  return '<div class="setup-note"><strong>' + escapeHtml(copy.milestonesLabel) + ':</strong></div><div class="setup-artifact-list">' + items + '</div>';
+}
+
 function renderSessionSummary() {
   const host = $('session-summary');
   const bootstrap = state.bootstrap;
@@ -6701,16 +6969,43 @@ function renderSessionSummary() {
   const project = bootstrap.project;
   const channel = bootstrap.channel;
   const recovery = bootstrap.recovery || null;
+  const installReadiness = bootstrap.installReadiness || null;
+  const copy = readinessUiCopy(bootstrap.preferredLanguage || 'en');
   const recoveryRelationshipId = recovery ? String(recovery.rollbackRevisionId || recovery.activeRevisionId || '') : '';
   host.innerHTML =
     '<div class="pill-row">' +
       '<span class="pill">Mode: ' + escapeHtml(bootstrap.operatingMode || 'unknown') + '</span>' +
-      '<span class="pill">Ready: ' + (bootstrap.ready ? 'yes' : 'not yet') + '</span>' +
+      '<span class="pill">' + escapeHtml(copy.readyLabel) + ': ' + (bootstrap.ready ? escapeHtml(copy.yes) : escapeHtml(copy.notYet)) + '</span>' +
+      (
+        installReadiness
+          ? '<span class="pill">' + escapeHtml(copy.installReadinessLabel) + ': ' + escapeHtml(installReadiness.title || installReadiness.status || 'unknown') + '</span>'
+          : ''
+      ) +
       '<span class="pill">Language: ' + escapeHtml(bootstrap.preferredLanguage || 'en') + '</span>' +
     '</div>' +
     '<div class="task-card">' +
       '<h3>' + escapeHtml(channel ? channel.name : 'Founder workspace not bound yet') + '</h3>' +
       '<p>' + escapeHtml(project ? project.label + ' at ' + project.rootPath : 'No active project is bound to this founder workspace yet.') + '</p>' +
+      (
+        installReadiness
+          ? '<p class="setup-note"><strong>' + escapeHtml(copy.installStateLabel) + ':</strong> ' + escapeHtml(installReadiness.summary || installReadiness.title || '') + '</p>'
+          : ''
+      ) +
+      (
+        installReadiness
+          ? renderInstallReadinessPrimaryEngine(copy, installReadiness, { includeAction: true, actionScope: 'session' })
+          : ''
+      ) +
+      (
+        installReadiness
+          ? renderInstallReadinessTransition(copy, installReadiness)
+          : ''
+      ) +
+      (
+        installReadiness
+          ? renderInstallReadinessMilestones(copy, installReadiness, 'session')
+          : ''
+      ) +
       '<div class="task-meta">' +
         '<span>Engine: ' + escapeHtml(engine ? engine.kind : 'none') + '</span>' +
         '<span>Status: ' + escapeHtml(engine ? engine.status : 'disconnected') + '</span>' +
@@ -6769,6 +7064,35 @@ function renderSessionSummary() {
       });
     });
   });
+  host.querySelectorAll('[data-install-primary-engine-action="session"]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      const installReadiness = state.bootstrap && state.bootstrap.installReadiness ? state.bootstrap.installReadiness : null;
+      const action = installReadiness && installReadiness.primaryEngine ? installReadiness.primaryEngine.nextAction : null;
+      if (!action) return;
+      performNextAction(action).catch(function (error) {
+        setTaskStatus(error && error.message ? error.message : 'Could not open the engine reconnect flow.', 'error');
+      });
+    });
+  });
+  host.querySelectorAll('[data-install-milestone-action^="session-"]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      const installReadiness = state.bootstrap && state.bootstrap.installReadiness ? state.bootstrap.installReadiness : null;
+      const milestones = installReadiness && installReadiness.milestones ? installReadiness.milestones : null;
+      const ordered = milestones ? [
+        milestones.fallbackUsable,
+        milestones.engineConnected,
+        milestones.localRuntimeComplete,
+        milestones.fullyReady
+      ] : [];
+      const raw = String(button.getAttribute('data-install-milestone-action') || '');
+      const index = Number(raw.split('-')[1]);
+      const action = Number.isFinite(index) && ordered[index] ? ordered[index].nextAction : null;
+      if (!action) return;
+      performNextAction(action).catch(function (error) {
+        setTaskStatus(error && error.message ? error.message : 'Could not open the next install milestone action.', 'error');
+      });
+    });
+  });
 }
 
 function renderSetupProgress() {
@@ -6796,12 +7120,19 @@ function renderSetupProgress() {
   const glyphState = snapshot.glyphState || null;
   const currentLocalReadiness = setupLocalReadinessNote(snapshot.currentStep, state.bootstrap || null, snapshot);
   const currentLocalMode = setupLocalLifecycleLabel(snapshot.currentStep);
+  const installReadiness = snapshot.installReadiness || null;
+  const copy = readinessUiCopy((state.bootstrap && state.bootstrap.preferredLanguage) || 'en');
 
   host.innerHTML =
     '<div class="pill-row">' +
       '<span class="pill">Status: ' + escapeHtml(snapshot.plan.status) + '</span>' +
       '<span class="pill">Progress: ' + escapeHtml(String(snapshot.plan.percentComplete)) + '%</span>' +
-      '<span class="pill">Founder can chat: ' + (snapshot.founderCanChat ? 'yes' : 'not yet') + '</span>' +
+      '<span class="pill">' + escapeHtml(copy.founderCanChatLabel) + ': ' + (snapshot.founderCanChat ? escapeHtml(copy.yes) : escapeHtml(copy.notYet)) + '</span>' +
+      (
+        installReadiness
+          ? '<span class="pill">' + escapeHtml(copy.installReadinessLabel) + ': ' + escapeHtml(installReadiness.title || installReadiness.status || 'unknown') + '</span>'
+          : ''
+      ) +
       (
         stageSummary.currentStage
           ? '<span class="' + escapeHtml(setupStagePillClass(stageSummary.currentStage)) + '">Current stage: ' + escapeHtml(setupStageLabel(stageSummary.currentStage)) + '</span>'
@@ -6821,6 +7152,26 @@ function renderSetupProgress() {
               : 'ChipOS is ready and can keep improving the server environment in the background.'
         ) +
       '</p>' +
+      (
+        installReadiness
+          ? '<p class="setup-note"><strong>' + escapeHtml(copy.installStateLabel) + ':</strong> ' + escapeHtml(installReadiness.summary || installReadiness.title || '') + '</p>'
+          : ''
+      ) +
+      (
+        installReadiness
+          ? renderInstallReadinessPrimaryEngine(copy, installReadiness, { includeAction: true, actionScope: 'setup-summary' })
+          : ''
+      ) +
+      (
+        installReadiness
+          ? renderInstallReadinessTransition(copy, installReadiness)
+          : ''
+      ) +
+      (
+        installReadiness
+          ? renderInstallReadinessMilestones(copy, installReadiness, 'setup')
+          : ''
+      ) +
       (
         currentLocalReadiness
           ? '<p class="setup-note"><strong>Local readiness:</strong> ' + escapeHtml(currentLocalReadiness) + '</p>'
@@ -7028,6 +7379,35 @@ function renderSetupProgress() {
       });
     });
   });
+  host.querySelectorAll('[data-install-primary-engine-action="setup-summary"]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      const installReadiness = state.setupProgress && state.setupProgress.installReadiness ? state.setupProgress.installReadiness : null;
+      const action = installReadiness && installReadiness.primaryEngine ? installReadiness.primaryEngine.nextAction : null;
+      if (!action) return;
+      performNextAction(action).catch(function (error) {
+        setTaskStatus(error && error.message ? error.message : 'Could not open the engine reconnect flow.', 'error');
+      });
+    });
+  });
+  host.querySelectorAll('[data-install-milestone-action^="setup-"]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      const installReadiness = state.setupProgress && state.setupProgress.installReadiness ? state.setupProgress.installReadiness : null;
+      const milestones = installReadiness && installReadiness.milestones ? installReadiness.milestones : null;
+      const ordered = milestones ? [
+        milestones.fallbackUsable,
+        milestones.engineConnected,
+        milestones.localRuntimeComplete,
+        milestones.fullyReady
+      ] : [];
+      const raw = String(button.getAttribute('data-install-milestone-action') || '');
+      const index = Number(raw.split('-')[1]);
+      const action = Number.isFinite(index) && ordered[index] ? ordered[index].nextAction : null;
+      if (!action) return;
+      performNextAction(action).catch(function (error) {
+        setTaskStatus(error && error.message ? error.message : 'Could not open the next install milestone action.', 'error');
+      });
+    });
+  });
   host.querySelectorAll('[data-starter-skill-package]').forEach(function (button) {
     button.addEventListener('click', function () {
       const packageId = button.getAttribute('data-starter-skill-package');
@@ -7223,28 +7603,77 @@ function renderChannels() {
 function renderEnginePanel() {
   const bootstrap = state.bootstrap || {};
   const engine = bootstrap.primaryEngine || null;
+  const installReadiness = bootstrap.installReadiness || null;
+  const engineReadiness = installReadiness && installReadiness.primaryEngine ? installReadiness.primaryEngine : null;
   const historyButton = $('open-engine-history-button');
+  const executionPathField = $('engine-execution-path');
+  const connectedPath =
+    engine && engine.authMode === 'api_key'
+      ? 'api_key'
+      : engine && engine.installerFlavor === 'claude'
+        ? 'claude_cli'
+        : 'codex_cli';
+  executionPathField.value = connectedPath;
   $('engine-installer-flavor').value = engine && engine.installerFlavor ? engine.installerFlavor : 'codex';
   $('engine-auth-mode').value = engine && engine.authMode ? engine.authMode : 'account_login';
   $('engine-account-label').value = engine && engine.accountLabel ? engine.accountLabel : '';
   $('engine-api-key').value = '';
-  $('save-engine-button').textContent = engine ? 'Update engine' : 'Save engine';
+  syncEngineExecutionPathFields();
   historyButton.disabled = !engine;
   historyButton.textContent = 'Related history';
   if (!state.companyId || !state.workspaceId) {
     historyButton.disabled = true;
-    setEngineStatus('Connect a company first to manage the primary engine.', 'info');
+    setEngineStatus('Connect a company first to choose how ChipOS should think and run.', 'info');
     return;
   }
   if (!bootstrap || !bootstrap.primaryEngine) {
     historyButton.disabled = true;
-    setEngineStatus('No primary engine is configured yet. Save one here to keep ChipOS out of local fallback.', 'info');
+    setEngineStatus('Choose Codex CLI, Claude CLI, API key, local model later, or guidance. ChipOS stays fallback_usable until a real path verifies.', 'info');
+    return;
+  }
+  if (engineReadiness) {
+    const message = engineReadiness.summary + '. ' + engineReadiness.detail + ' ' + engineReadiness.ownerAction;
+    const level = engineReadiness.verificationStatus === 'connected'
+      ? 'info'
+      : engineReadiness.verificationStatus === 'installing'
+        ? 'info'
+        : 'error';
+    setEngineStatus(message, level);
     return;
   }
   const engineState = engine.status === 'connected' ? 'connected' : engine.status;
   const accountSummary = engine.accountLabel ? ' (' + engine.accountLabel + ')' : '';
-  const authSummary = engine.authMode === 'api_key' ? 'verified with API key' : 'verified through the installed subscription gateway';
+  const authSummary = engine.authMode === 'api_key' ? 'verified with API key' : 'verified through the selected CLI/account gateway path';
   setEngineStatus('Primary engine is ' + engineState + ' as ' + engine.kind + accountSummary + ' and ' + authSummary + '.', 'info');
+}
+
+function syncEngineExecutionPathFields() {
+  const executionPath = $('engine-execution-path').value || 'codex_cli';
+  const flavorField = $('engine-installer-flavor');
+  const authField = $('engine-auth-mode');
+  const apiKeyField = $('engine-api-key');
+  const accountField = $('engine-account-label');
+  const saveButton = $('save-engine-button');
+  const verifyable = executionPath !== 'local_model_later' && executionPath !== 'human_guidance';
+  if (executionPath === 'codex_cli') {
+    flavorField.value = 'codex';
+    authField.value = 'account_login';
+  } else if (executionPath === 'claude_cli') {
+    flavorField.value = 'claude';
+    authField.value = 'account_login';
+  } else if (executionPath === 'api_key') {
+    authField.value = 'api_key';
+  }
+  flavorField.disabled = executionPath === 'codex_cli' || executionPath === 'claude_cli' || !verifyable;
+  authField.disabled = executionPath === 'codex_cli' || executionPath === 'claude_cli' || !verifyable;
+  apiKeyField.disabled = authField.value !== 'api_key' || !verifyable;
+  accountField.disabled = !verifyable;
+  saveButton.textContent =
+    executionPath === 'local_model_later'
+      ? 'Defer engine path'
+      : executionPath === 'human_guidance'
+        ? 'Show guidance'
+        : 'Verify selected path';
 }
 
 function renderPolicyPanel() {
@@ -8364,8 +8793,8 @@ function renderWorkflowMemory() {
     button.addEventListener('click', function () {
       performNextAction({
         kind: 'connect_engine',
-        title: 'Connect engine',
-        detail: 'Review the primary engine details and save to reconnect ChipOS.'
+        title: 'Choose compute path',
+        detail: 'Choose how ChipOS should think and run, then verify the selected path.'
       }).catch(function (error) {
         setTaskStatus(error && error.message ? error.message : 'Could not open engine reconnect details.', 'error');
       });
@@ -8846,6 +9275,14 @@ document.getElementById('task-status-action').addEventListener('click', function
 document.getElementById('engine-form').addEventListener('submit', function (event) {
   event.preventDefault();
   saveEngineConnection();
+});
+
+document.getElementById('engine-execution-path').addEventListener('change', function () {
+  syncEngineExecutionPathFields();
+});
+
+document.getElementById('engine-auth-mode').addEventListener('change', function () {
+  syncEngineExecutionPathFields();
 });
 
 document.getElementById('policy-form').addEventListener('submit', function (event) {
