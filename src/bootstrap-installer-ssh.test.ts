@@ -10,6 +10,7 @@ import {
   deriveBootstrapInstallerApiKey,
   deriveBootstrapInstallerCompanyId,
   deriveBootstrapInstallerCompanyName,
+  deriveBootstrapInstallerStateSecret,
   deriveBootstrapInstallerWorkspaceId,
 } from "./bootstrap-installer-commands.js";
 
@@ -876,6 +877,36 @@ test("ssh transport executes multi-command bootstrap steps through rewritten pas
     /-az --delete --exclude node_modules --exclude runtime-state --exclude \.git/
   );
   assert.match(commands[5] || "", /^sshpass -p '.+' ssh -o BatchMode=no -o StrictHostKeyChecking=accept-new root@203\.0\.113\.10 /);
+});
+
+test("ssh transport executes secret env writes while returning redacted previews", async () => {
+  const snapshot = snapshotForInstaller();
+  const step = snapshot.steps.find((entry) => entry.kind === "configure_service");
+  assert.ok(step);
+  const installer = validInstallerInput();
+  const commands: string[] = [];
+  const transport = createSshBootstrapInstallerTransport({
+    shellRunner: async (input) => {
+      commands.push(input.command);
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  });
+
+  const result = await transport.executeStep({
+    installer,
+    snapshot,
+    step,
+  });
+  const renderedPreview = result.commandPreview.join("\n");
+  const renderedCommands = commands.join("\n");
+
+  assert.equal(result.status, "completed");
+  assert.match(renderedPreview, /CHIPOS_STATE_SECRET=\[redacted\]/);
+  assert.match(renderedPreview, /CHIPOS_BOOTSTRAP_API_KEY=\[redacted\]/);
+  assert.doesNotMatch(renderedPreview, new RegExp(deriveBootstrapInstallerApiKey(installer)));
+  assert.doesNotMatch(renderedPreview, new RegExp(deriveBootstrapInstallerStateSecret(installer)));
+  assert.match(renderedCommands, new RegExp(`CHIPOS_BOOTSTRAP_API_KEY=${deriveBootstrapInstallerApiKey(installer)}`));
+  assert.match(renderedCommands, new RegExp(`CHIPOS_STATE_SECRET=${deriveBootstrapInstallerStateSecret(installer)}`));
 });
 
 test("ssh transport verifies basic task execution through the ChipOS HTTP bridge", async () => {

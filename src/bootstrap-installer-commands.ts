@@ -12,6 +12,7 @@ export type BootstrapInstallerCommandPlanKind =
 
 export interface BootstrapInstallerCommandPlan {
   kind: BootstrapInstallerCommandPlanKind;
+  execute?: string;
   preview: string;
   hookId?:
     | "owner_profile"
@@ -127,6 +128,8 @@ export function buildBootstrapInstallerCommandPlans(
   const companyId = deriveBootstrapInstallerCompanyId(installer);
   const bootstrapApiKey = deriveBootstrapInstallerApiKey(installer);
   const stateSecret = deriveBootstrapInstallerStateSecret(installer);
+  const secretEnvPreview = `${ssh} "cat > ${envFile} <<'ENV'\nPORT=${servicePort}\nCHIPOS_DATA_DIR=${stateDir}\nCHIPOS_STATE_SECRET=[redacted]\nCHIPOS_BOOTSTRAP_API_KEY=[redacted]\nCHIPOS_BOOTSTRAP_ROLE=company_admin\nCHIPOS_BOOTSTRAP_COMPANY_ID=${companyId}\nENV"`;
+  const secretEnvExecute = `${ssh} "cat > ${envFile} <<'ENV'\nPORT=${servicePort}\nCHIPOS_DATA_DIR=${stateDir}\nCHIPOS_STATE_SECRET=${stateSecret}\nCHIPOS_BOOTSTRAP_API_KEY=${bootstrapApiKey}\nCHIPOS_BOOTSTRAP_ROLE=company_admin\nCHIPOS_BOOTSTRAP_COMPANY_ID=${companyId}\nENV"`;
   switch (step.kind) {
     case "validate_server_reachability":
       return [{ kind: "ssh", preview: `${ssh} "printf 'chipos-bootstrap-ok\\n'"` }];
@@ -176,7 +179,8 @@ export function buildBootstrapInstallerCommandPlans(
         { kind: "ssh", preview: `${ssh} "install -d -m 755 /etc/chipos"` },
         {
           kind: "ssh",
-          preview: `${ssh} "cat > ${envFile} <<'ENV'\nPORT=${servicePort}\nCHIPOS_DATA_DIR=${stateDir}\nCHIPOS_STATE_SECRET=${stateSecret}\nCHIPOS_BOOTSTRAP_API_KEY=${bootstrapApiKey}\nCHIPOS_BOOTSTRAP_ROLE=company_admin\nCHIPOS_BOOTSTRAP_COMPANY_ID=${companyId}\nENV"`,
+          execute: secretEnvExecute,
+          preview: secretEnvPreview,
         },
         {
           kind: "ssh",

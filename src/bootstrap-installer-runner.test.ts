@@ -96,6 +96,23 @@ test("runBootstrapInstallerToBoundary advances the bootstrap plan to the 75% han
   );
 });
 
+test("runBootstrapInstallerToBoundary redacts generated env secrets from dry-run previews", async () => {
+  const result = await runBootstrapInstallerToBoundary({
+    installer: validInstallerInput(),
+    transport: createDryRunBootstrapInstallerTransport(),
+  });
+  const configureRecord = result.executedSteps.find(
+    (record) => record.kind === "configure_service"
+  );
+  assert.ok(configureRecord);
+  const renderedPreview = configureRecord.commandPreview.join("\n");
+
+  assert.match(renderedPreview, /CHIPOS_STATE_SECRET=\[redacted\]/);
+  assert.match(renderedPreview, /CHIPOS_BOOTSTRAP_API_KEY=\[redacted\]/);
+  assert.doesNotMatch(renderedPreview, /chipos_bootstrap_[a-f0-9]{40}/);
+  assert.doesNotMatch(renderedPreview, /CHIPOS_STATE_SECRET=[a-f0-9]{64}/);
+});
+
 test("runBootstrapInstallerToBoundary resumes from an existing checkpoint", async () => {
   const partial = await runBootstrapInstallerToBoundary({
     installer: validInstallerInput(),
