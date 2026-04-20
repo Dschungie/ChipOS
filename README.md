@@ -1,6 +1,6 @@
 # ChipOS
 
-ChipOS gives non-technical founders, operators, and companies their own company operating system.
+ChipOS is a self-hosted AI workspace for founders, operators, and teams who want memory, workflows, and system value to stay on infrastructure they control.
 
 ChipOS is not meant to be introduced through a traditional installer. It is deployed through a supported coding agent from the official open-source repository. Today, the official first-time deployment path is a supported server you control. The coding agent audits the real server, adapts the deployment to the actual environment, installs the protected Chip base, verifies health, prepares founder access, and then hands the founder into the live Chip experience in the browser.
 

@@ -17,7 +17,20 @@ For each meaningful release or reviewed deployment milestone, capture:
 
 ## Unreleased
 
-- No unreleased changes yet.
+## v0.1.1 - 2026-04-20
+
+### Release Alignment
+
+- Added the missing `npm run doctor` script so the documented command surface now matches the actual public CLI.
+- Aligned the package and README description with the public ChipOS positioning as a self-hosted AI workspace.
+
+### Notes
+
+- Corrective patch release after the first public `v0.1.0` tag.
+- Verified before release with:
+  - `npm run check`
+  - `npm run doctor -- --help`
+  - `npm test`
 
 ## v0.1.0 - 2026-04-20
 
