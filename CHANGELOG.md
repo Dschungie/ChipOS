@@ -17,6 +17,10 @@ For each meaningful release or reviewed deployment milestone, capture:
 
 ## Unreleased
 
+- No unreleased changes yet.
+
+## v0.1.0 - 2026-04-20
+
 ### Repository And Deployment Model
 
 - Reframed ChipOS around an AI-first deployment model instead of an installer-first story.
@@ -38,4 +42,8 @@ For each meaningful release or reviewed deployment milestone, capture:
 
 ### Notes
 
-- This changelog currently captures the repo documentation and governance reset. Future entries should be organized by release tag, reviewed commit milestone, or another clearly identified deployment reference.
+- Initial public ChipOS release.
+- Verified before release with:
+  - `npm run check`
+  - `npm test` (`346/346` passing)
+- This release establishes the current public deployment model, governance baseline, and integrated runtime/workspace surface as the first tagged reference.
