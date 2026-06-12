@@ -3789,109 +3789,121 @@ test("ChipKernel keeps Codex or Claude as the primary engine even after local mo
 });
 
 test("ChipKernel builds a unified chat bootstrap and guidance for the active General channel", async () => {
-  const kernel = new ChipKernel({ persist: false });
-  kernel.upsertOwnerProfile({
-    companyId: "c181",
-    email: "founder@example.com",
-    preferredLanguage: "vi",
-  });
-  kernel.upsertEngineConnection({
-    companyId: "c181",
-    installerFlavor: "codex",
-    kind: "codex",
-    authMode: "account_login",
-    status: "disconnected",
-    failureReason: "expired_login",
-  });
-  kernel.upsertEngineConnection({
-    companyId: "c181",
-    installerFlavor: "codex",
-    kind: "local_small",
-    authMode: "account_login",
-    status: "connected",
-    accountLabel: "Local fast runtime",
-  });
-  kernel.upsertEngineConnection({
-    companyId: "c181",
-    installerFlavor: "codex",
-    kind: "local_strong",
-    authMode: "account_login",
-    status: "installing",
-    accountLabel: "Local strong runtime",
-  });
-  const project = kernel.createProjectRoot({
-    companyId: "c181",
-    workspaceId: "w181",
-    label: "Company app",
-    rootPath: "/srv/company-app",
-    source: "server_existing",
-    gitInitialized: true,
-  });
-  const activated = kernel.activateProject({
-    companyId: "c181",
-    workspaceId: "w181",
-    projectId: project.projectId,
-  });
-  kernel.upsertRecoveryState({
-    companyId: "c181",
-    status: "rollback_available",
-    activeRevisionId: "rev_live",
-    rollbackRevisionId: "rev_live",
-    recoveryPageEnabled: true,
-  });
-  const firstTask = await kernel.handleTask({
-    company: { companyId: "c181", name: "CompanyCo", primaryJurisdiction: "US" },
-    workspace: { workspaceId: "w181", companyId: "c181", name: "Main" },
-    actor: { actorId: "a181", workspaceId: "w181", name: "Owner", role: "owner", isOwner: true },
-    channelId: activated.channel.channelId,
-    input: {
-      text: "Summarize the current company app state.",
-      dataClassification: "internal",
-    },
-  });
-  const secondTask = await kernel.handleTask({
-    company: { companyId: "c181", name: "CompanyCo", primaryJurisdiction: "US" },
-    workspace: { workspaceId: "w181", companyId: "c181", name: "Main" },
-    actor: { actorId: "a181", workspaceId: "w181", name: "Owner", role: "owner", isOwner: true },
-    channelId: activated.channel.channelId,
-    input: {
-      text: "Tell me the next safe improvement for ChipOS.",
-      dataClassification: "internal",
-    },
-  });
+  const discoveryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-kernel-chat-bootstrap-"));
+  const projectRoot = path.join(discoveryRoot, "company-app");
+  fs.mkdirSync(projectRoot, { recursive: true });
+  fs.writeFileSync(path.join(projectRoot, "package.json"), JSON.stringify({ name: "company-app" }), "utf8");
+  const previousDiscoveryRoots = process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS;
+  process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS = discoveryRoot;
+  try {
+    const kernel = new ChipKernel({ persist: false });
+    kernel.upsertOwnerProfile({
+      companyId: "c181",
+      email: "founder@example.com",
+      preferredLanguage: "vi",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c181",
+      installerFlavor: "codex",
+      kind: "codex",
+      authMode: "account_login",
+      status: "disconnected",
+      failureReason: "expired_login",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c181",
+      installerFlavor: "codex",
+      kind: "local_small",
+      authMode: "account_login",
+      status: "connected",
+      accountLabel: "Local fast runtime",
+    });
+    kernel.upsertEngineConnection({
+      companyId: "c181",
+      installerFlavor: "codex",
+      kind: "local_strong",
+      authMode: "account_login",
+      status: "installing",
+      accountLabel: "Local strong runtime",
+    });
+    const project = kernel.createProjectRoot({
+      companyId: "c181",
+      workspaceId: "w181",
+      label: "Company app",
+      rootPath: projectRoot,
+      source: "server_existing",
+      gitInitialized: true,
+    });
+    const activated = kernel.activateProject({
+      companyId: "c181",
+      workspaceId: "w181",
+      projectId: project.projectId,
+    });
+    kernel.upsertRecoveryState({
+      companyId: "c181",
+      status: "rollback_available",
+      activeRevisionId: "rev_live",
+      rollbackRevisionId: "rev_live",
+      recoveryPageEnabled: true,
+    });
+    const firstTask = await kernel.handleTask({
+      company: { companyId: "c181", name: "CompanyCo", primaryJurisdiction: "US" },
+      workspace: { workspaceId: "w181", companyId: "c181", name: "Main" },
+      actor: { actorId: "a181", workspaceId: "w181", name: "Owner", role: "owner", isOwner: true },
+      channelId: activated.channel.channelId,
+      input: {
+        text: "Summarize the current company app state.",
+        dataClassification: "internal",
+      },
+    });
+    const secondTask = await kernel.handleTask({
+      company: { companyId: "c181", name: "CompanyCo", primaryJurisdiction: "US" },
+      workspace: { workspaceId: "w181", companyId: "c181", name: "Main" },
+      actor: { actorId: "a181", workspaceId: "w181", name: "Owner", role: "owner", isOwner: true },
+      channelId: activated.channel.channelId,
+      input: {
+        text: "Tell me the next safe improvement for ChipOS.",
+        dataClassification: "internal",
+      },
+    });
 
-  const bootstrap = kernel.getChatSessionBootstrap({
-    companyId: "c181",
-    workspaceId: "w181",
-  });
-  const guidance = kernel.getChatSessionGuidance({
-    companyId: "c181",
-    workspaceId: "w181",
-  });
+    const bootstrap = kernel.getChatSessionBootstrap({
+      companyId: "c181",
+      workspaceId: "w181",
+    });
+    const guidance = kernel.getChatSessionGuidance({
+      companyId: "c181",
+      workspaceId: "w181",
+    });
 
-  assert.equal(bootstrap.ready, true);
-  assert.equal(bootstrap.channel?.channelId, activated.channel.channelId);
-  assert.equal(bootstrap.project?.projectId, project.projectId);
-  assert.equal(bootstrap.operatingMode, "local_fallback");
-  assert.equal(bootstrap.engines.some((entry) => entry.kind === "local_small" && entry.status === "connected"), true);
-  assert.equal(bootstrap.engines.some((entry) => entry.kind === "local_strong" && entry.status === "installing"), true);
-  assert.equal(bootstrap.workerSession ? true : false, true);
-  assert.equal(bootstrap.workerSession?.backend, "local_model");
-  assert.equal(bootstrap.messages.length, 4);
-  assert.equal(bootstrap.hasOlderMessages, false);
-  assert.equal(bootstrap.messages[0]?.role, "user");
-  assert.equal(bootstrap.messages[1]?.role, "assistant");
-  assert.equal(bootstrap.recentTasks.length, 2);
-  assert.equal(bootstrap.hasOlderTasks, false);
-  assert.equal(bootstrap.recentTasks[0]?.taskId, secondTask.taskId);
-  assert.equal(bootstrap.recentTasks[1]?.taskId, firstTask.taskId);
-  assert.equal(guidance.warnings.some((entry) => /local fallback/i.test(entry)), true);
-  assert.equal(guidance.setup?.status, "failed");
-  assert.equal(guidance.suggestedPrompts.some((entry) => entry.includes("Company app")), true);
-  assert.equal(guidance.suggestedPrompts.some((entry) => /background setup|buoc background/i.test(entry)), true);
-  assert.equal(guidance.nextActions.some((entry) => entry.kind === "review_setup"), false);
-  assert.equal(guidance.nextActions.some((entry) => entry.kind === "continue_chat"), true);
-  assert.equal(guidance.hasMoreDiscoveredProjects, false);
+    assert.equal(bootstrap.ready, true);
+    assert.equal(bootstrap.channel?.channelId, activated.channel.channelId);
+    assert.equal(bootstrap.project?.projectId, project.projectId);
+    assert.equal(bootstrap.operatingMode, "local_fallback");
+    assert.equal(bootstrap.engines.some((entry) => entry.kind === "local_small" && entry.status === "connected"), true);
+    assert.equal(bootstrap.engines.some((entry) => entry.kind === "local_strong" && entry.status === "installing"), true);
+    assert.equal(bootstrap.workerSession ? true : false, true);
+    assert.equal(bootstrap.workerSession?.backend, "local_model");
+    assert.equal(bootstrap.messages.length, 4);
+    assert.equal(bootstrap.hasOlderMessages, false);
+    assert.equal(bootstrap.messages[0]?.role, "user");
+    assert.equal(bootstrap.messages[1]?.role, "assistant");
+    assert.equal(bootstrap.recentTasks.length, 2);
+    assert.equal(bootstrap.hasOlderTasks, false);
+    assert.equal(bootstrap.recentTasks[0]?.taskId, secondTask.taskId);
+    assert.equal(bootstrap.recentTasks[1]?.taskId, firstTask.taskId);
+    assert.equal(guidance.warnings.some((entry) => /local fallback/i.test(entry)), true);
+    assert.equal(guidance.setup?.status, "failed");
+    assert.equal(guidance.suggestedPrompts.some((entry) => entry.includes("Company app")), true);
+    assert.equal(guidance.suggestedPrompts.some((entry) => /background setup|buoc background/i.test(entry)), true);
+    assert.equal(guidance.nextActions.some((entry) => entry.kind === "review_setup"), false);
+    assert.equal(guidance.nextActions.some((entry) => entry.kind === "continue_chat"), true);
+    assert.equal(guidance.hasMoreDiscoveredProjects, false);
+  } finally {
+    if (previousDiscoveryRoots === undefined) delete process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS;
+    else process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS = previousDiscoveryRoots;
+    fs.rmSync(discoveryRoot, { recursive: true, force: true });
+  }
 });
 
 test("ChipKernel surfaces frontier next actions in onboarding and guidance", async () => {

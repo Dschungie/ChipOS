@@ -3322,7 +3322,16 @@ test("server exposes onboarding state and can activate a project into the Genera
 });
 
 test("server exposes a unified chat bootstrap for the active General channel", async () => {
-  const server = await startServer();
+  const discoveryRoot = path.join(
+    os.tmpdir(),
+    `chipos-chat-bootstrap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  );
+  const projectRoot = path.join(discoveryRoot, "company-app");
+  mkdirSync(projectRoot, { recursive: true });
+  writeFileSync(path.join(projectRoot, "package.json"), JSON.stringify({ name: "company-app" }), "utf8");
+  const server = await startServer({
+    CHIPOS_PROJECT_DISCOVERY_ROOTS: discoveryRoot,
+  });
   try {
     const owner = await jsonRequest(server.baseUrl, "/companies/c62/owner", {
       method: "PUT",
@@ -3340,7 +3349,7 @@ test("server exposes a unified chat bootstrap for the active General channel", a
       body: {
         workspaceId: "w62",
         label: "Company app",
-        rootPath: "/srv/company-app",
+        rootPath: projectRoot,
         source: "server_existing",
         gitInitialized: true,
       },
@@ -3525,6 +3534,7 @@ test("server exposes a unified chat bootstrap for the active General channel", a
     assert.equal(listedBody.hasMore, false);
   } finally {
     await server.stop();
+    rmSync(discoveryRoot, { recursive: true, force: true });
   }
 });
 
