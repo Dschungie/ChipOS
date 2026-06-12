@@ -598,8 +598,8 @@ export function parseSkillInstallPayload(companyId: string, payload: unknown) {
 export function parseOpenClawSkillImportPayload(companyId: string, payload: unknown) {
   const object = expectObject(payload, "OpenClaw skill import payload");
   const reference = expectNonEmptyString(object.reference, "reference", 2000);
-  if (/^http:\/\//i.test(reference)) {
-    throw new ValidationError("reference must use https when importing a remote OpenClaw skill.");
+  if (!/^https:\/\//i.test(reference)) {
+    throw new ValidationError("reference must use https when importing an OpenClaw skill over HTTP.");
   }
   return {
     companyId,

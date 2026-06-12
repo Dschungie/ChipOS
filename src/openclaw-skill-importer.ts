@@ -42,6 +42,37 @@ function isHttpsUrl(value: string): boolean {
   }
 }
 
+function allowedOpenClawImportHostsFromEnv(): string[] {
+  const raw = process.env.CHIPOS_OPENCLAW_IMPORT_ALLOWED_HOSTS;
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function hostMatchesAllowedPattern(hostname: string, pattern: string): boolean {
+  if (!pattern) return false;
+  if (pattern.startsWith("*.")) {
+    const suffix = pattern.slice(1);
+    return hostname.endsWith(suffix) && hostname.length > suffix.length;
+  }
+  return hostname === pattern;
+}
+
+function assertAllowedRemoteImportHost(reference: string): void {
+  const allowedHosts = allowedOpenClawImportHostsFromEnv();
+  if (!allowedHosts.length) {
+    throw new Error(
+      "Set CHIPOS_OPENCLAW_IMPORT_ALLOWED_HOSTS before importing remote OpenClaw skills over HTTP."
+    );
+  }
+  const hostname = new URL(reference).hostname.toLowerCase();
+  if (!allowedHosts.some((pattern) => hostMatchesAllowedPattern(hostname, pattern))) {
+    throw new Error(`OpenClaw import host is not allowed: ${hostname}`);
+  }
+}
+
 function splitLines(value: string): string[] {
   return value.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
 }
@@ -284,6 +315,7 @@ async function loadLocalSource(reference: string): Promise<OpenClawLoadedSource>
 }
 
 async function loadRemoteSource(reference: string, fetchImpl: typeof fetch): Promise<OpenClawLoadedSource> {
+  assertAllowedRemoteImportHost(reference);
   const response = await fetchImpl(reference, {
     headers: {
       accept: "text/plain, text/markdown, text/yaml, application/x-yaml, text/x-yaml",

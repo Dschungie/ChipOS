@@ -51,24 +51,51 @@ test("importOpenClawSkill imports local SKILL.md and manifest metadata", async (
 });
 
 test("importOpenClawSkill imports remote markdown sources over https", async () => {
-  const imported = await importOpenClawSkill(
-    {
-      reference: "https://example.com/SKILL.md",
-    },
-    (async () =>
-      new Response(
-        [
-          "# Browser Capture",
-          "",
-          "Capture screenshots and structured browser notes.",
-          "",
-        ].join("\n"),
-        { status: 200, headers: { "content-type": "text/markdown" } }
-      )) as typeof fetch
-  );
+  const previousAllowlist = process.env.CHIPOS_OPENCLAW_IMPORT_ALLOWED_HOSTS;
+  process.env.CHIPOS_OPENCLAW_IMPORT_ALLOWED_HOSTS = "example.com";
+  try {
+    const imported = await importOpenClawSkill(
+      {
+        reference: "https://example.com/SKILL.md",
+      },
+      (async () =>
+        new Response(
+          [
+            "# Browser Capture",
+            "",
+            "Capture screenshots and structured browser notes.",
+            "",
+          ].join("\n"),
+          { status: 200, headers: { "content-type": "text/markdown" } }
+        )) as typeof fetch
+    );
 
-  assert.equal(imported.packageId, "openclaw_browser_capture");
-  assert.equal(imported.title, "Browser Capture");
-  assert.match(imported.summary, /structured browser notes/i);
-  assert.equal(imported.externalMetadata.documentationPath, "https://example.com/SKILL.md");
+    assert.equal(imported.packageId, "openclaw_browser_capture");
+    assert.equal(imported.title, "Browser Capture");
+    assert.match(imported.summary, /structured browser notes/i);
+    assert.equal(imported.externalMetadata.documentationPath, "https://example.com/SKILL.md");
+  } finally {
+    if (previousAllowlist === undefined) delete process.env.CHIPOS_OPENCLAW_IMPORT_ALLOWED_HOSTS;
+    else process.env.CHIPOS_OPENCLAW_IMPORT_ALLOWED_HOSTS = previousAllowlist;
+  }
+});
+
+test("importOpenClawSkill rejects remote hosts outside the explicit allowlist", async () => {
+  const previousAllowlist = process.env.CHIPOS_OPENCLAW_IMPORT_ALLOWED_HOSTS;
+  process.env.CHIPOS_OPENCLAW_IMPORT_ALLOWED_HOSTS = "allowed.example";
+  try {
+    await assert.rejects(
+      () =>
+        importOpenClawSkill(
+          {
+            reference: "https://example.com/SKILL.md",
+          },
+          (async () => new Response("# Browser Capture\n", { status: 200 })) as typeof fetch
+        ),
+      /not allowed/i
+    );
+  } finally {
+    if (previousAllowlist === undefined) delete process.env.CHIPOS_OPENCLAW_IMPORT_ALLOWED_HOSTS;
+    else process.env.CHIPOS_OPENCLAW_IMPORT_ALLOWED_HOSTS = previousAllowlist;
+  }
 });

@@ -146,6 +146,29 @@ function discoveryRootsFromEnv(): string[] | undefined {
   return roots.length ? roots : undefined;
 }
 
+function normalizedDiscoveryRootsFromEnv(): string[] {
+  return (discoveryRootsFromEnv() || []).map((root) => path.resolve(root));
+}
+
+function isPathWithinRoot(candidatePath: string, allowedRoot: string): boolean {
+  const relative = path.relative(allowedRoot, candidatePath);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function assertExistingProjectRootAllowed(rootPath: string): string {
+  const configuredRoots = normalizedDiscoveryRootsFromEnv();
+  if (!configuredRoots.length) {
+    throw new Error(
+      "CHIPOS_PROJECT_DISCOVERY_ROOTS must be configured before binding existing server projects."
+    );
+  }
+  const normalizedRootPath = path.resolve(rootPath);
+  if (!configuredRoots.some((allowedRoot) => isPathWithinRoot(normalizedRootPath, allowedRoot))) {
+    throw new Error("Project root must stay within configured CHIPOS_PROJECT_DISCOVERY_ROOTS.");
+  }
+  return normalizedRootPath;
+}
+
 function effectiveOperatingMode(engine: EngineConnection | null): OperatingMode {
   if (!engine) return "local_fallback";
   return engine.status === "connected" ? "primary_engine" : "local_fallback";
@@ -2880,7 +2903,12 @@ export class ChipKernel {
     gitInitialized: boolean;
     repoUrl?: string;
   }) {
-    const project = this.instance.createProjectRoot(input);
+    const rootPath =
+      input.source === "server_existing" ? assertExistingProjectRootAllowed(input.rootPath) : path.resolve(input.rootPath);
+    const project = this.instance.createProjectRoot({
+      ...input,
+      rootPath,
+    });
     this.persistState();
     return project;
   }
@@ -2910,6 +2938,13 @@ export class ChipKernel {
     limit?: number;
     maxDepth?: number;
   }): { candidates: ProjectDiscoveryCandidate[]; hasMore: boolean } {
+    const configuredRoots = discoveryRootsFromEnv();
+    if (!configuredRoots?.length) {
+      return {
+        candidates: [],
+        hasMore: false,
+      };
+    }
     const effectiveLimit = Math.min(
       Math.max(input.limit || positiveIntegerFromEnv("CHIPOS_PROJECT_DISCOVERY_LIMIT") || 20, 1),
       100
@@ -2920,7 +2955,7 @@ export class ChipKernel {
         .map((project) => path.resolve(project.rootPath))
     );
     const discovered = discoverProjects({
-      roots: input.roots && input.roots.length ? input.roots : discoveryRootsFromEnv(),
+      roots: configuredRoots,
       maxDepth: input.maxDepth || positiveIntegerFromEnv("CHIPOS_PROJECT_DISCOVERY_MAX_DEPTH"),
       limit: Math.max((effectiveLimit + 1) * 3, effectiveLimit + 1),
     });
@@ -5077,7 +5112,7 @@ export class ChipKernel {
       throw new Error("Discovered project candidate not found");
     }
 
-    const project = this.instance.createProjectRoot({
+    const project = this.createProjectRoot({
       companyId: input.companyId,
       workspaceId: input.workspaceId,
       label: input.label || candidate.label,
@@ -6246,10 +6281,20 @@ export class ChipKernel {
     if (!project || project.companyId !== companyId) {
       throw new Error("Revision project is missing");
     }
-    const prepared = this.revisions.prepare(project, revision);
+    const safeProject =
+      project.source === "server_existing"
+        ? {
+            ...project,
+            rootPath: assertExistingProjectRootAllowed(project.rootPath),
+          }
+        : {
+            ...project,
+            rootPath: path.resolve(project.rootPath),
+          };
+    const prepared = this.revisions.prepare(safeProject, revision);
     const updated = this.instance.upsertStagedRevision({
       ...revision,
-      rootPath: project.rootPath,
+      rootPath: safeProject.rootPath,
       stagingRootPath: prepared.stagingRootPath,
       status: "staged",
     });
@@ -6285,10 +6330,20 @@ export class ChipKernel {
     if (!project || project.companyId !== companyId) {
       throw new Error("Revision project is missing");
     }
-    const promoted = this.revisions.promote(project, revision);
+    const safeProject =
+      project.source === "server_existing"
+        ? {
+            ...project,
+            rootPath: assertExistingProjectRootAllowed(project.rootPath),
+          }
+        : {
+            ...project,
+            rootPath: path.resolve(project.rootPath),
+          };
+    const promoted = this.revisions.promote(safeProject, revision);
     const updated = this.instance.upsertStagedRevision({
       ...revision,
-      rootPath: project.rootPath,
+      rootPath: safeProject.rootPath,
       stagingRootPath: promoted.stagingRootPath,
       backupRootPath: promoted.backupRootPath,
       status: "promoted",
@@ -6314,7 +6369,17 @@ export class ChipKernel {
     if (!project || project.companyId !== companyId) {
       throw new Error("Revision project is missing");
     }
-    const rolledBack = this.revisions.rollback(project, revision);
+    const safeProject =
+      project.source === "server_existing"
+        ? {
+            ...project,
+            rootPath: assertExistingProjectRootAllowed(project.rootPath),
+          }
+        : {
+            ...project,
+            rootPath: path.resolve(project.rootPath),
+          };
+    const rolledBack = this.revisions.rollback(safeProject, revision);
     const updated = this.instance.upsertStagedRevision({
       ...revision,
       backupRootPath: rolledBack.backupRootPath,

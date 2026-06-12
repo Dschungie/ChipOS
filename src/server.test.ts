@@ -8,10 +8,12 @@ import os from "node:os";
 import http from "node:http";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
+import { KernelStateStore } from "./storage.js";
 
 const TEST_FILE_PATH = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(TEST_FILE_PATH), "..");
 const SERVER_ENTRY = path.join(REPO_ROOT, "src", "server.ts");
+process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS ||= `/srv,${os.tmpdir()}`;
 
 interface StartedServer {
   baseUrl: string;
@@ -3137,7 +3139,7 @@ test("server skill install runner automatically completes queued official starte
   }
 });
 
-test("server can review and promote an imported OpenClaw skill adapter", async () => {
+test("server rejects local-path OpenClaw imports over the HTTP API", async () => {
   const server = await startServer();
   const tempDir = path.join(os.tmpdir(), `chipos-openclaw-server-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(tempDir, { recursive: true });
@@ -3174,33 +3176,9 @@ test("server can review and promote an imported OpenClaw skill adapter", async (
         reference: tempDir,
       },
     });
-    assert.equal(imported.status, 201);
-    const installationId = String((imported.body as { installationId: string }).installationId);
-
-    const reviewed = await jsonRequest(
-      server.baseUrl,
-      `/companies/c5openclaw/skills/${installationId}/review-adapter`,
-      {
-        method: "POST",
-        apiKey: "test-bootstrap-key",
-        body: {
-          promoteInstalled: true,
-        },
-      }
-    );
-    assert.equal(reviewed.status, 200);
-    const body = reviewed.body as {
-      status: string;
-      externalMetadata?: {
-        runtimeStatus?: string;
-        adapterReviewStatus?: string;
-        mappedAppId?: string;
-      };
-    };
-    assert.equal(body.status, "installed");
-    assert.equal(body.externalMetadata?.runtimeStatus, "compatible_metadata_only");
-    assert.equal(body.externalMetadata?.adapterReviewStatus, "compatible");
-    assert.equal(body.externalMetadata?.mappedAppId, "browser");
+    assert.equal(imported.status, 422);
+    const body = imported.body as { error?: string };
+    assert.match(String(body.error), /reference must use https/i);
   } finally {
     await server.stop();
     rmSync(tempDir, { recursive: true, force: true });
@@ -4048,9 +4026,149 @@ test("server discovers likely projects for a company and excludes already tracke
     };
     assert.equal(limitedBody.candidates.length, 1);
     assert.equal(limitedBody.hasMore, true);
+
+    const outsideRoot = path.join(os.tmpdir(), `chipos-server-discovery-outside-${Date.now()}`);
+    const outsideProject = path.join(outsideRoot, "outside-secret");
+    mkdirSync(outsideProject, { recursive: true });
+    writeFileSync(path.join(outsideProject, "package.json"), JSON.stringify({ name: "outside-secret" }));
+    const attemptedOverride = await jsonRequest(
+      server.baseUrl,
+      `/companies/c6/projects/discover?workspaceId=w6&limit=10&roots=${encodeURIComponent(outsideRoot)}`,
+      {
+        apiKey: "test-bootstrap-key",
+      }
+    );
+    assert.equal(attemptedOverride.status, 200);
+    const overrideBody = attemptedOverride.body as {
+      candidates: Array<{ rootPath: string }>;
+    };
+    assert.equal(overrideBody.candidates.some((entry) => entry.rootPath === outsideProject), false);
+    rmSync(outsideRoot, { recursive: true, force: true });
   } finally {
     await server.stop();
     rmSync(discoveryRoot, { recursive: true, force: true });
+  }
+});
+
+test("server rejects existing project roots outside configured discovery roots", async () => {
+  const discoveryRoot = path.join(os.tmpdir(), `chipos-server-safe-root-${Date.now()}`);
+  const safeProject = path.join(discoveryRoot, "safe-app");
+  const outsideProject = path.join(os.tmpdir(), `chipos-server-outside-${Date.now()}`);
+  mkdirSync(safeProject, { recursive: true });
+  writeFileSync(path.join(safeProject, "package.json"), JSON.stringify({ name: "safe-app" }));
+  mkdirSync(outsideProject, { recursive: true });
+  writeFileSync(path.join(outsideProject, "package.json"), JSON.stringify({ name: "outside-app" }));
+
+  const server = await startServer({
+    CHIPOS_PROJECT_DISCOVERY_ROOTS: discoveryRoot,
+  });
+  try {
+    const rejected = await jsonRequest(server.baseUrl, "/companies/c8/projects", {
+      method: "POST",
+      apiKey: "test-bootstrap-key",
+      body: {
+        workspaceId: "w8",
+        label: "Outside app",
+        rootPath: outsideProject,
+        source: "server_existing",
+        gitInitialized: true,
+      },
+    });
+    assert.equal(rejected.status, 400);
+
+    const accepted = await jsonRequest(server.baseUrl, "/companies/c8/projects", {
+      method: "POST",
+      apiKey: "test-bootstrap-key",
+      body: {
+        workspaceId: "w8",
+        label: "Safe app",
+        rootPath: safeProject,
+        source: "server_existing",
+        gitInitialized: true,
+      },
+    });
+    assert.equal(accepted.status, 201);
+  } finally {
+    await server.stop();
+    rmSync(discoveryRoot, { recursive: true, force: true });
+    rmSync(outsideProject, { recursive: true, force: true });
+  }
+});
+
+test("server blocks revision promotion when a persisted existing-project root drifts outside configured discovery roots", async () => {
+  const dataDir = path.join(os.tmpdir(), `chipos-server-stale-project-${Date.now()}`);
+  const discoveryRoot = path.join(dataDir, "discovery");
+  const safeProject = path.join(discoveryRoot, "safe-app");
+  const outsideProject = path.join(os.tmpdir(), `chipos-server-stale-outside-${Date.now()}`);
+  mkdirSync(safeProject, { recursive: true });
+  writeFileSync(path.join(safeProject, "index.txt"), "v1");
+  mkdirSync(outsideProject, { recursive: true });
+  writeFileSync(path.join(outsideProject, "index.txt"), "outside");
+
+  let projectId = "";
+  const initialServer = await startServer({
+    CHIPOS_DATA_DIR: dataDir,
+    CHIPOS_PROJECT_DISCOVERY_ROOTS: discoveryRoot,
+  });
+  try {
+    const project = await jsonRequest(initialServer.baseUrl, "/companies/c9/projects", {
+      method: "POST",
+      apiKey: "test-bootstrap-key",
+      body: {
+        workspaceId: "w9",
+        label: "Safe app",
+        rootPath: safeProject,
+        source: "server_existing",
+        gitInitialized: true,
+      },
+    });
+    assert.equal(project.status, 201);
+    projectId = String((project.body as { projectId: string }).projectId);
+  } finally {
+    await initialServer.stop();
+  }
+
+  process.env.CHIPOS_STATE_SECRET = "test-server-state-secret";
+  const store = new KernelStateStore(dataDir);
+  const snapshot = store.load();
+  if (!snapshot) {
+    throw new Error("Expected persisted state snapshot");
+  }
+  snapshot.instanceState.projects[projectId] = {
+    ...snapshot.instanceState.projects[projectId],
+    rootPath: outsideProject,
+  };
+  store.save(snapshot);
+
+  const restartedServer = await startServer({
+    CHIPOS_DATA_DIR: dataDir,
+    CHIPOS_PROJECT_DISCOVERY_ROOTS: discoveryRoot,
+  });
+  try {
+    const revision = await jsonRequest(restartedServer.baseUrl, "/companies/c9/revisions", {
+      method: "POST",
+      apiKey: "test-bootstrap-key",
+      body: {
+        workspaceId: "w9",
+        projectId,
+        scope: "application",
+        summary: "Update copy",
+        rootPath: outsideProject,
+        status: "staged",
+      },
+    });
+    assert.equal(revision.status, 201);
+    const revisionId = String((revision.body as { revisionId: string }).revisionId);
+
+    const prepared = await jsonRequest(restartedServer.baseUrl, `/companies/c9/revisions/${revisionId}/prepare`, {
+      method: "POST",
+      apiKey: "test-bootstrap-key",
+    });
+    assert.equal(prepared.status, 400);
+  } finally {
+    await restartedServer.stop();
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(outsideProject, { recursive: true, force: true });
   }
 });
 

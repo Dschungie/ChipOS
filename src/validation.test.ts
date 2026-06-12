@@ -371,12 +371,7 @@ test("parseSkillInstallationUpdatePayload accepts lifecycle updates", () => {
   assert.equal(parsed.failureReason, "download_error");
 });
 
-test("parseOpenClawSkillImportPayload accepts local and https references", () => {
-  const local = parseOpenClawSkillImportPayload("c1", {
-    reference: "./skills/customer-intake",
-  });
-  assert.equal(local.reference, "./skills/customer-intake");
-
+test("parseOpenClawSkillImportPayload accepts https references", () => {
   const remote = parseOpenClawSkillImportPayload("c1", {
     reference: "https://example.com/SKILL.md",
     packageId: "openclaw_customer_intake",
@@ -384,7 +379,14 @@ test("parseOpenClawSkillImportPayload accepts local and https references", () =>
   assert.equal(remote.packageId, "openclaw_customer_intake");
 });
 
-test("parseOpenClawSkillImportPayload rejects insecure http references", () => {
+test("parseOpenClawSkillImportPayload rejects non-https references", () => {
+  assert.throws(
+    () =>
+      parseOpenClawSkillImportPayload("c1", {
+        reference: "./skills/customer-intake",
+      }),
+    ValidationError
+  );
   assert.throws(
     () =>
       parseOpenClawSkillImportPayload("c1", {

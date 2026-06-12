@@ -8,6 +8,8 @@ import { CompanyPolicyStore } from "./policy.js";
 import { KernelStateStore } from "./storage.js";
 
 process.env.CHIPOS_ALLOW_DEV_BOOTSTRAP = "1";
+process.env.CHIPOS_DEV_API_KEY = "test-dev-bootstrap-key";
+process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS ||= `/srv,${os.tmpdir()}`;
 
 function createFakeOllamaPath(models: string[]): string {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "chipos-fake-ollama-"));
@@ -5768,25 +5770,32 @@ test("ChipKernel discovers likely projects and skips project roots already track
   fs.mkdirSync(discovered, { recursive: true });
   fs.writeFileSync(path.join(discovered, "pyproject.toml"), "[project]\nname='new-worker'\n");
 
-  const kernel = new ChipKernel({ persist: false });
-  kernel.createProjectRoot({
-    companyId: "c21",
-    workspaceId: "w21",
-    label: "Existing app",
-    rootPath: existing,
-    source: "server_existing",
-    gitInitialized: true,
-  });
+  const previousDiscoveryRoots = process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS;
+  process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS = root;
+  try {
+    const kernel = new ChipKernel({ persist: false });
+    kernel.createProjectRoot({
+      companyId: "c21",
+      workspaceId: "w21",
+      label: "Existing app",
+      rootPath: existing,
+      source: "server_existing",
+      gitInitialized: true,
+    });
 
-  const candidates = kernel.discoverProjectCandidates({
-    companyId: "c21",
-    workspaceId: "w21",
-    roots: [root],
-    maxDepth: 2,
-    limit: 10,
-  });
+    const candidates = kernel.discoverProjectCandidates({
+      companyId: "c21",
+      workspaceId: "w21",
+      roots: [path.join(root, "caller-supplied-override")],
+      maxDepth: 2,
+      limit: 10,
+    });
 
-  assert.equal(candidates.some((entry) => entry.rootPath === existing), false);
-  assert.equal(candidates.some((entry) => entry.rootPath === discovered), true);
-  assert.equal(candidates.find((entry) => entry.rootPath === discovered)?.programmingLanguage, "python");
+    assert.equal(candidates.some((entry) => entry.rootPath === existing), false);
+    assert.equal(candidates.some((entry) => entry.rootPath === discovered), true);
+    assert.equal(candidates.find((entry) => entry.rootPath === discovered)?.programmingLanguage, "python");
+  } finally {
+    if (previousDiscoveryRoots === undefined) delete process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS;
+    else process.env.CHIPOS_PROJECT_DISCOVERY_ROOTS = previousDiscoveryRoots;
+  }
 });

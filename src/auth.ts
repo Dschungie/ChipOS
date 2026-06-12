@@ -34,7 +34,13 @@ export function generateApiKey(): string {
 }
 
 function devBootstrapKey(): string {
-  return process.env.CHIPOS_DEV_API_KEY?.trim() || "chipos-dev-admin-key";
+  const explicitKey = process.env.CHIPOS_DEV_API_KEY?.trim();
+  if (!explicitKey) {
+    throw new Error(
+      "CHIPOS_DEV_API_KEY must be set whenever development bootstrap is enabled with CHIPOS_ALLOW_DEV_BOOTSTRAP=1."
+    );
+  }
+  return explicitKey;
 }
 
 export class AuthStore {
